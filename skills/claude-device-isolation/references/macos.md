@@ -1,4 +1,4 @@
-# macOS Runbook: Trace Cleanup, Launchers & Vallum 6
+# macOS Runbook: Trace Cleanup, Launchers & Firewall (LuLu Free / Vallum 6)
 
 ## Phase 1: Complete Read-Only Audit & Trace Cleanup
 
@@ -50,9 +50,48 @@ Run [../scripts/macos_audit_claude.py](../scripts/macos_audit_claude.py) first. 
    - **Must NOT pass `--host-resolver-rules`** (Claude Desktop `6.28899.6+` refuses to start with exit code 1). Pass `--proxy-server`, `--disable-quic`, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, plus `--env HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY/CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1`.
 5. **Avoid Spotlight Ghost Icons**: If old project `build/` or `backups/` directories contain legacy `.app` bundles, unregister via `lsregister -u` and archive them with `ditto -c -k --keepParent` into `.app.zip`.
 
-## Phase 3: Vallum 6 Firewall Rules
+## Phase 3: OS Firewall Rules (Choose Option A: LuLu Free, or Option B: Vallum 6)
+
+| Feature | Option A: **LuLu 4.x (Free, Open-Source)** | Option B: **Vallum 6 (Paid, $15)** |
+| :--- | :--- | :--- |
+| **Cost & Install** | Free (`brew install --cask lulu`) | $15 single license (`vallumfirewall.com`) |
+| **Blocks direct public IP / DNS / QUIC** | Yes (`allowDNS = false`) | Yes (place rules above `53/5353`) |
+| **Blocks wrong loopback port (e.g. `7897`)** | **Yes** (when `allowLocalHost = false`) | No (`rule_allowLoopback` permits `127.0.0.1`) |
+| **Chrome vs Chrome Beta collision** | **Watch out!** Both helpers share `com.google.Chrome.helper` (`EQHXZ8M8AV`) — use **Brave/Edge** or Directory Rules for both | No collision (matches by `.app` bundle path) |
+| **Rule Portability** | Manual GUI or `/Library/Objective-See/LuLu/rules.plist` | Native `Import/Export` in registered version |
+
+### Option A: LuLu 4.x (Free & Open-Source)
+
+1. **Install**: `brew install --cask lulu`, open `LuLu.app`, and approve the Network Extension in **System Settings → General → Login Items & Extensions → Network Extensions**.
+2. **Global Settings (`LuLu → Settings → Rules`)**:
+   - **Allow Apple Programs (`allowApple`)**: **ON** (keeps macOS system services quiet).
+   - **Allow DNS Traffic (`allowDNS`)**: **OFF** (prevents direct UDP 53 DNS leaks from isolated apps; `mDNSResponder` is covered by Apple Programs).
+   - **Allow Localhost (`allowLocalHost`)**:
+     - Set **OFF** for maximum strictness (blocks even accidental connections to `127.0.0.1:7897` while allowing `127.0.0.1:17990`; you may click Allow once for any local dev tools).
+     - Or set **ON** if you want zero localhost popups (still blocks 100% of public internet; rely on the launchers to pin `17990`, matching Vallum 6 behavior).
+3. **CRITICAL Pitfall — `Google Chrome` vs `Google Chrome Beta` Helper Signing ID Collision**:
+   - Both `/Applications/Google Chrome.app/.../Google Chrome Helper (Aperitif).app` and `/Applications/Google Chrome Beta.app/.../Google Chrome Helper (Aperitif).app` carry the **exact same code-signing key**: `com.google.Chrome.helper` + Team ID `EQHXZ8M8AV`.
+   - If LuLu has a broad Allow rule keyed by `com.google.Chrome.helper:Developer ID Application: Google LLC (EQHXZ8M8AV)` (created automatically when daily Chrome runs), Chrome Beta's NetworkService can match it and bypass your block rule!
+   - **Two clean fixes**:
+     1. *(Recommended for LuLu users)* Use a **different Chromium browser** as the dedicated Claude browser — e.g. **Brave** (`brew install --cask brave-browser`, `/Applications/Brave Browser.app`) or **Microsoft Edge** (`/Applications/Microsoft Edge.app`) — which have completely separate Team IDs and Helper signing IDs from Google Chrome.
+     2. *(If using `Google Chrome Beta` with LuLu)* Delete the shared `com.google.Chrome.helper` signing-ID rule in LuLu, and add **Directory Rules (`/*`)** for **both** `/Applications/Google Chrome.app/*` (Allow `*:*`) and `/Applications/Google Chrome Beta.app/*` (Allow `127.0.0.1:17990` + Block `^.*$:*`), then verify with `macos_verify_firewall.py`.
+4. **Add LuLu Directory Rules (`/*`) — Survives Auto-Updates & Covers All Helpers**:
+   In LuLu **Rules → Add Rule**, create **two rules per directory** (replace `<DEDICATED_BROWSER>` with `Brave Browser.app`, `Microsoft Edge.app`, or `Google Chrome Beta.app`):
+   - **Directories to lock**:
+     1. `/Applications/<DEDICATED_BROWSER>/*`
+     2. `/Applications/Claude.app/*` (covers `Claude`, `Claude Helper`, `chrome_crashpad_handler`, `ShipIt`)
+     3. `~/Library/Application Support/Claude/claude-code/*` (embedded Claude Code binary)
+     4. `~/Library/Caches/com.anthropic.claudefordesktop.ShipIt/*` (Claude Desktop auto-updater staging)
+   - **Two rules for each directory**:
+     - **Rule 1 (ALLOW proxy)**: Scope/Path = `<dir>/*`, Action = **Allow**, Remote Address = `127.0.0.1`, Remote Port = `17990`
+     - **Rule 2 (BLOCK all else)**: Scope/Path = `<dir>/*`, Action = **Block**, Remote Address = `^.*$` (**Regex checked**), Remote Port = `*`
+   - *(Tip: After adding rules, check that no duplicate wildcard `Allow *:*` rule exists for `com.anthropic.claudefordesktop*` or the dedicated browser.)*
+
+### Option B: Vallum 6 (Paid, $15)
 
 - **Critical Ordering Pitfall**: Vallum's default outbound rule `[2]` is `ALLOW (Quick) path=/ proto=udp ports=['53:53', '5353:5353']`. Place the 4 `Quick` rules for `/Applications/Google Chrome Beta.app` and `/Applications/Claude.app` **at indices `0..3` (above the `53/5353` rule)** so direct DNS and mDNS are also blocked.
 - **SIP Reload Pitfall**: `it.murus.Vallum.AFW` is a SIP-protected System Extension and cannot be restarted via `sudo kill`. Editing `/Library/Application Support/Vallum/Vallum 6/vallum.conf` directly on disk will NOT take effect until imported through **Vallum Configurator → `Import/Export` → `Import...`** (requires registered Vallum license), or toggling the Network Filter / rebooting.
 - **Loopback Note**: Vallum 6's `rule_allowLoopback` permits `127.0.0.1` loopback traffic (so it blocks 100% of public internet connections, while the dedicated launchers enforce `127.0.0.1:<PORT>` rather than general proxy port `7897`).
-- **Verification**: Run [../scripts/macos_verify_firewall.py](../scripts/macos_verify_firewall.py).
+
+### Verification (Both LuLu & Vallum 6)
+- Run [../scripts/macos_verify_firewall.py](../scripts/macos_verify_firewall.py) (pass `--browser-bin "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"` if using Brave/Edge with LuLu).

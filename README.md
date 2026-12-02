@@ -12,8 +12,8 @@ A cross-platform **Agent Skill** for **macOS** and **Windows** that automates:
 
 1. **Deep Trace Cleanup** — Surgically removes residual Claude/Anthropic traces (Keychain / Credential Manager, `Application Support/Claude`, `~/.claude`, `/var/folders` GPU caches, `ApplicationRecentDocuments`, Safari binary cookies with checksum recomputation, and Chrome/Edge/Firefox site data) **without wiping other websites' logins**.
 2. **Official Auto-Updating Isolated Apps** — Replaces brittle custom-build wrappers with official auto-updating **Google Chrome Beta** (independent Bundle ID / DPAPI key / Keychain) + official **Claude Desktop** + **Claude Code CLI**, all locked to a dedicated local proxy port (e.g., `127.0.0.1:17990`).
-3. **OS-Level Outbound Firewall Enforcement** — Locks outbound connections via **Vallum 6** on macOS and **Windows Defender Firewall (WFP)** on Windows.
-4. **Mandatory 3-Way Live Verification** — Verifies allowed proxy traffic (`17990`), blocked direct public outbound (`--no-proxy-server`), blocked wrong loopback port (`7897` on Windows), and live `NetworkService` sockets.
+3. **OS-Level Outbound Firewall Enforcement** — Locks outbound connections via **LuLu 4.x (free & open-source)** or **Vallum 6** on macOS, and **Windows Defender Firewall (WFP)** on Windows.
+4. **Mandatory 3-Way Live Verification** — Verifies allowed proxy traffic (`17990`), blocked direct public outbound (`--no-proxy-server`), blocked wrong loopback port (`7897` on Windows Defender & macOS LuLu with `allowLocalHost=false`), and live `NetworkService` sockets.
 
 ### Install
 
@@ -45,7 +45,7 @@ cp -R /tmp/claude-device-isolation/skills/claude-device-isolation ~/.gemini/conf
 skills/claude-device-isolation/
 ├── SKILL.md                           # Master cross-platform agent skill runbook
 ├── references/
-│   ├── macos.md                       # macOS trace cleanup, launchers & Vallum 6 guide
+│   ├── macos.md                       # macOS trace cleanup, launchers, LuLu (free) & Vallum 6 guide
 │   └── windows.md                     # Windows trace cleanup, MSIX SID & Defender carve-out guide
 └── scripts/
     ├── macos_audit_claude.py          # Read-only macOS trace & browser auditor
@@ -55,9 +55,12 @@ skills/claude-device-isolation/
 
 ### Key Technical Highlights
 
-- **Anti-DNS-Leak Browser Launch**: Pre-seeds an isolated Chrome Beta profile (`dns_over_https: off`, DNS prefetch disabled, WebRTC non-proxied UDP disabled, Chrome Sync disabled) and launches with `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"` + fail-closed proxy port check.
+- **Dedicated Proxy Listener + Selector Group**: Binds Clash Verge / Mihomo loopback listener `127.0.0.1:17990` directly to a dedicated `select` proxy group (approved target-region nodes + `REJECT`), bypassing domain-routing leaks while preserving instant GUI node switching; optionally blocks Claude domains (`REJECT`) on the default daily proxy port (`7897`).
+- **Anti-DNS-Leak Browser Launch**: Pre-seeds an isolated Chrome Beta (or Brave/Edge for LuLu users) profile (`dns_over_https: off`, DNS prefetch disabled, WebRTC non-proxied UDP disabled, Chrome Sync disabled) and launches with `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"` + fail-closed proxy port check.
 - **Claude Desktop `6.28899.6+` Pitfall Handled**: Newer Electron-based Claude Desktop refuses to start if `--host-resolver-rules` is passed on the command line (`refusing to start — a debugging or network-override switch is present`). Launchers pass only `--proxy-server`, `--disable-quic`, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, and proxy environment variables.
-- **macOS (Vallum 6)**: Places `Quick` Allow/Block rules **above** Vallum's default global `UDP 53/5353` rule so direct DNS/mDNS is blocked too; surgical Safari `Cookies.binarycookies` cleanup preserves non-Claude cookies and recomputes Apple's 32-bit checksum.
+- **macOS (LuLu Free or Vallum 6)**:
+  - **LuLu 4.x (Free)**: Uses Directory Rules (`/*`) with `allowDNS=false` & `allowLocalHost=false` (blocking even `127.0.0.1:7897`), and documents the Chrome vs Chrome Beta Helper signing-ID collision (`com.google.Chrome.helper` / `EQHXZ8M8AV`) with two clean fixes (use Brave/Edge or Directory Rules for both).
+  - **Vallum 6 (Paid)**: Places `Quick` Allow/Block rules **above** Vallum's default global `UDP 53/5353` rule so direct DNS/mDNS is blocked too; surgical Safari `Cookies.binarycookies` cleanup preserves non-Claude cookies and recomputes Apple's 32-bit checksum.
 - **Windows (Windows Defender Firewall)**: Because `Block` always overrides `Allow` in WFP, uses **3 carve-out `Block` rules** excluding only `TCP 127.0.0.1:<ProxyPort>` (blocking even fallback to `127.0.0.1:7897`). Automatically detects MSIX Claude Desktop and binds rules by **Package SID** (`DeriveAppContainerSidFromAppContainerName`) so rules survive automatic updates.
 
 ---
@@ -70,8 +73,8 @@ skills/claude-device-isolation/
 
 1. **深度精准清痕** —— 全面扫描并清理 Claude / Anthropic 残留（钥匙串 / Windows 凭据管理器、`Application Support/Claude`、`~/.claude`、`/var/folders` Metal GPU 缓存、`ApplicationRecentDocuments`、Safari 二进制 `Cookies.binarycookies` 重算校验和精准剔除、Chrome/Edge/Firefox 站点数据），**完整保留其他网站的登录态**。
 2. **官方自动更新版隔离环境** —— 彻底摆脱易碎的手工“特供套壳版”，改用官方自动更新的 **Google Chrome Beta**（独立 Bundle ID / DPAPI 密钥 / 钥匙串）+ 官方原版 **Claude Desktop** + **Claude Code CLI**，统一锁定到本机固定代理端口（默认 `127.0.0.1:17990`）。
-3. **系统级防火墙硬拦截** —— macOS 使用 **Vallum 6**，Windows 使用系统自带 **Windows Defender 防火墙（WFP 内核级）**。
-4. **强制三路实时验收** —— 用无头浏览器与活跃连接抓包验证：指定代理端口（`17990`）放行、公网直连（`--no-proxy-server`）被硬拦截、错误回环端口（如 Windows 上的 `7897`）被拦截，以及 `NetworkService` 连接 100% 指向目标端口。
+3. **系统级防火墙硬拦截** —— macOS 支持 **LuLu 4.x（免费开源）** 与 **Vallum 6（付费）** 双方案任选，Windows 使用系统自带 **Windows Defender 防火墙（WFP 内核级）**。
+4. **强制三路实时验收** —— 用无头浏览器与活跃连接抓包验证：指定代理端口（`17990`）放行、公网直连（`--no-proxy-server`）被硬拦截、错误回环端口（Windows Defender 与 macOS LuLu 关 `allowLocalHost` 下连 `7897` 也能拦死），以及 `NetworkService` 连接 100% 指向目标端口。
 
 ### 安装方法
 
@@ -103,7 +106,7 @@ cp -R /tmp/claude-device-isolation/skills/claude-device-isolation ~/.gemini/conf
 skills/claude-device-isolation/
 ├── SKILL.md                           # 跨平台主执行手册（Agent Skill 入口）
 ├── references/
-│   ├── macos.md                       # macOS 深度清痕、启动器与 Vallum 6 详细指南
+│   ├── macos.md                       # macOS 深度清痕、启动器、LuLu（免费）与 Vallum 6 详细指南
 │   └── windows.md                     # Windows 深度清痕、MSIX SID 与 Defender 挖空规则指南
 └── scripts/
     ├── macos_audit_claude.py          # macOS 只读残留与浏览器审计脚本
@@ -113,9 +116,12 @@ skills/claude-device-isolation/
 
 ### 核心技术亮点（避坑总结）
 
-- **彻底防 DNS 泄漏**：专用 `Google Chrome Beta` 使用独立 `--user-data-dir`，预置关闭 DoH、关闭 DNS 预解析、禁用非代理 WebRTC UDP、禁用 Chrome 账号同步；启动前自动探测代理端口存活（不通即拒启），并传入 `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"` 堵死系统 `mDNSResponder` 代查。
+- **独立代理监听端口 + 专属策略组**：将 Clash Verge / Mihomo 回环监听 `127.0.0.1:17990` 直接绑定到专属 `select` 策略组（仅包含核准区域节点 + `REJECT`），绕过域名分流表杜绝漏域名的同时保留面板一键切节点能力；默认日常端口（`7897`）可选加 Claude 域名 `REJECT` 防误开。
+- **彻底防 DNS 泄漏**：专用浏览器（`Google Chrome Beta`，或 macOS LuLu 免费方案下推荐 `Brave`/`Edge`）使用独立 `--user-data-dir`，预置关闭 DoH、关闭 DNS 预解析、禁用非代理 WebRTC UDP、禁用 Chrome 账号同步；启动前自动探测代理端口存活（不通即拒启），并传入 `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"` 堵死系统 `mDNSResponder` 代查。
 - **避开新版 Claude 桌面端（`6.28899.6+`）拒启坑**：新版 Electron Claude 桌面端一旦检测到 `--host-resolver-rules` 会直接退出报错（`refusing to start — a debugging or network-override switch is present`）；桌面端启动器只传 `--proxy-server`、`--disable-quic`、`--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 与代理环境变量（macOS 上必须通过 `open -a --env ... --args ...` 拉起）。
-- **macOS（Vallum 6）**：4 条 `Quick` 放行/拦截规则必须**置顶在 Vallum 默认全局放行 `UDP 53/5353` 规则之前**；Safari 清理支持解析二进制 `Cookies.binarycookies` 仅剔除 Claude/Anthropic 域并重算 Apple 官方校验和。
+- **macOS（LuLu 免费版 / Vallum 6 任选）**：
+  - **LuLu 4.x（免费开源）**：关闭 `Allow DNS Traffic` 和 `Allow Localhost`（连 `127.0.0.1:7897` 都能一起拦截），使用目录规则（`/*`）覆盖自动更新与子进程；并重点说明了 Chrome 与 Chrome Beta 的 Helper 共享签名 ID（`com.google.Chrome.helper` / `EQHXZ8M8AV`）的撞车坑及两种解法（改用 Brave/Edge，或把两个浏览器都改成目录规则）。
+  - **Vallum 6（付费）**：4 条 `Quick` 放行/拦截规则必须**置顶在 Vallum 默认全局放行 `UDP 53/5353` 规则之前**；Safari 清理支持解析二进制 `Cookies.binarycookies` 仅剔除 Claude/Anthropic 域并重算 Apple 官方校验和。
 - **Windows（Windows Defender 防火墙）**：由于 WFP 中 `Block` 永远优先于 `Allow`，采用 **3 条挖空 `Block` 规则**仅留出 `TCP 127.0.0.1:<端口>`（连误连 `127.0.0.1:7897` 都能内核级拦死）；自动识别 MSIX 版 Claude Desktop 并通过 `DeriveAppContainerSidFromAppContainerName` 按 **Package SID** 绑定，确保官方自动更新后防火墙规则永不失效。
 
 ---

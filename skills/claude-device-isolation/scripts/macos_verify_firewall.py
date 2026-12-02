@@ -10,9 +10,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=17990, help="Allowed dedicated proxy port on 127.0.0.1")
     ap.add_argument("--alt-port", type=int, default=7897, help="General proxy port to check")
+    ap.add_argument(
+        "--browser-bin",
+        default="/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+        help="Path to isolated Chromium browser binary (Chrome Beta, Brave, or Edge)",
+    )
     args = ap.parse_args()
 
-    cb = "/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta"
+    cb = args.browser_bin
     tests = [
         (f"ALLOW  127.0.0.1:{args.port} -> ipinfo.io/country", [f"--proxy-server=http://127.0.0.1:{args.port}", "https://ipinfo.io/country"]),
         (f"CHECK  127.0.0.1:{args.alt_port} -> ipinfo.io/country", [f"--proxy-server=http://127.0.0.1:{args.alt_port}", "https://ipinfo.io/country"]),
@@ -40,7 +45,7 @@ def main():
     print("\n=== 2. Active NetworkService TCP Connections (Chrome Beta & Claude) ===")
     r = subprocess.run(["pgrep", "-fl", "network.mojom.NetworkService"], capture_output=True, text=True)
     for line in r.stdout.splitlines():
-        if "Chrome Beta" in line or "Claude.app" in line:
+        if any(k in line for k in ("Chrome Beta", "Brave Browser", "Microsoft Edge", "Claude.app")):
             pid = line.split()[0]
             print(f"  PID {pid}: {line[:90]}")
             lr = subprocess.run(["lsof", "-nP", "-p", pid, "-a", "-iTCP", "-sTCP:ESTABLISHED"], capture_output=True, text=True)
