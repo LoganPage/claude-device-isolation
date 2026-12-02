@@ -45,6 +45,7 @@ cp -R /tmp/claude-device-isolation/skills/claude-device-isolation ~/.gemini/conf
 skills/claude-device-isolation/
 ├── SKILL.md                           # Master cross-platform agent skill runbook
 ├── references/
+│   ├── proxy.md                       # Clash Verge Rev (Merge.yaml + Script.js), Mihomo & Sing-box templates
 │   ├── macos.md                       # macOS trace cleanup, launchers, LuLu (free) & Vallum 6 guide
 │   └── windows.md                     # Windows trace cleanup, MSIX SID & Defender carve-out guide
 └── scripts/
@@ -106,6 +107,7 @@ cp -R /tmp/claude-device-isolation/skills/claude-device-isolation ~/.gemini/conf
 skills/claude-device-isolation/
 ├── SKILL.md                           # 跨平台主执行手册（Agent Skill 入口）
 ├── references/
+│   ├── proxy.md                       # 代理软件规则完整模板（Clash Verge Rev Merge.yaml + Script.js / Mihomo / Sing-box）
 │   ├── macos.md                       # macOS 深度清痕、启动器、LuLu（免费）与 Vallum 6 详细指南
 │   └── windows.md                     # Windows 深度清痕、MSIX SID 与 Defender 挖空规则指南
 └── scripts/
