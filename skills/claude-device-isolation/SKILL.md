@@ -15,9 +15,9 @@ description: >-
 # Claude Device Isolation & Trace Cleanup (macOS & Windows)
 # Claude 跨平台设备隔离、深度清痕与防火墙锁定指南
 
-End-to-end procedure for (1) surgically wiping residual Claude/Anthropic traces without breaking other sites, (2) deploying clean official auto-updating apps instead of legacy custom-build wrappers, (3) enforcing firewall-level outbound locking to a dedicated local proxy port (default `127.0.0.1:17990`), and (4) running mandatory 3-way live verification.
+End-to-end procedure for (1) from-scratch **clean-slate trace wiping** after an account ban / before logging into a new Claude account (without breaking unrelated websites), (2) deploying clean official auto-updating apps instead of legacy custom-build wrappers, (3) enforcing firewall-level outbound locking to a dedicated local proxy port (default `127.0.0.1:17990`), and (4) running mandatory 3-way live verification.
 
-用于端到端完成：（1）不伤其他网站的 Claude/Anthropic 深度精准清痕；（2）用官方自动更新版应用替代旧特供套壳版；（3）通过系统级防火墙将出站流量锁死到本机固定代理端口（默认 `127.0.0.1:17990`）；（4）强制执行三路实时通断验收。
+用于端到端完成：（1）**上一个 Claude 账号被封后、为新号创造彻底干净环境的全量清痕**（从退登/卸载/清钥匙串与凭据管理器/清设备指纹 Cookie 与深层缓存，且不伤其他网站登录态）；（2）用官方自动更新版应用替代旧特供套壳版；（3）通过系统级防火墙将出站流量锁死到本机固定代理端口（默认 `127.0.0.1:17990`）；（4）强制执行三路实时通断验收。
 
 ## Core Architecture / 核心架构（跨平台通用）
 

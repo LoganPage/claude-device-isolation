@@ -1,21 +1,54 @@
 # Windows Runbook: Trace Cleanup, Launchers & Windows Defender Firewall
 
-## Phase 1: Trace Cleanup & Legacy Wrapper Retirement
+## Phase 1: From-Scratch Clean-Slate Trace Wipe (For a New Account After Ban / Account Switch)
 
-1. **Stop running Claude / old custom browser processes** before deleting files.
-2. **Windows Credential Manager** (equivalent of macOS Keychain):
-   - Inspect and delete any `Claude` / `Anthropic` generic credentials via `cmdkey /list` and `cmdkey /delete:<target>`.
-3. **Official Claude Desktop & CLI Traces**:
-   - `%APPDATA%\Claude`
-   - `%LOCALAPPDATA%\AnthropicClaude`
-   - `%LOCALAPPDATA%\Claude`
-   - `%LOCALAPPDATA%\Packages\Claude_*` (if MSIX/Store installed — clean LocalState/LocalCache or uninstall/reinstall cleanly)
-   - `%USERPROFILE%\.claude`, `%USERPROFILE%\.claude.json`, `%USERPROFILE%\.claude.json.backup`
-   - `%TEMP%\claude*`
-4. **Regular Browsers (Chrome / Edge / Firefox)**:
-   - Quit browser first, then clear ONLY `claude.ai`, `claude.com`, `anthropic.com` cookies, site data (`Local Storage`, `IndexedDB`, `Service Workers`), and history — or use browser Site Data UI (`chrome://settings/content/all?searchSubpage=claude`, `edge://settings/siteData`).
-5. **Retire Legacy Custom-Build Wrappers**:
-   - Remove legacy custom-copied browser executables, old custom gate services/ports (e.g., `17989`), and old firewall rules targeting obsolete paths.
+Goal: eliminate **every** local credential, Org/Account UUID, `userID`, `anthropic-device-id`, cookie, LocalStorage/IndexedDB, MSIX virtualized state, and IDE extension token from the previous account **before** the new account ever logs in—without breaking unrelated websites or user work backups.
+
+### Step 1: Stop Running Processes First
+```powershell
+Get-Process -Name "Claude*","claude*","chrome*" -ErrorAction SilentlyContinue | Stop-Process -Force
+```
+
+### Step 2: Sign Out & Uninstall Old Desktop / CLI / Legacy Wrappers
+```powershell
+claude auth logout 2>$null
+claude uninstall 2>$null
+npm uninstall -g @anthropic-ai/claude-code 2>$null
+# If official Claude Desktop was installed via MSIX (ensures virtualized LocalState & Registry.dat are wiped cleanly):
+Get-AppxPackage -Name "*Claude*" | Remove-AppxPackage
+```
+*(Also remove any legacy custom-copied browser executables, old custom gate services/scheduled tasks, and obsolete firewall rules—while keeping user personal work backups intact.)*
+
+### Step 3: Purge Windows Credential Manager
+```powershell
+cmdkey /list | Select-String -Pattern "claude|anthropic" -Context 0,1
+# Delete every matching Target shown above:
+# cmdkey /delete:<TargetName>
+```
+
+### Step 4: Wipe Official App Data, CLI State & Temp Files
+```powershell
+@(
+  "$env:APPDATA\Claude",
+  "$env:LOCALAPPDATA\AnthropicClaude",
+  "$env:LOCALAPPDATA\Claude",
+  "$env:USERPROFILE\.claude",
+  "$env:USERPROFILE\.claude.json",
+  "$env:USERPROFILE\.claude.json.backup"
+) | ForEach-Object { if (Test-Path $_) { Remove-Item -Recurse -Force $_ } }
+
+Get-ChildItem "$env:LOCALAPPDATA\Packages\Claude_*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+Get-ChildItem "$env:TEMP\claude*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+```
+
+### Step 5: Reset Dedicated Browser Profile & Clean Regular Browsers
+1. **Dedicated Claude Browser Profile**: Nuke `%LOCALAPPDATA%\ClaudeBrowserProfile` (and any legacy custom browser profile) completely, then recreate with clean pre-seeded `Preferences`.
+2. **Regular Browsers (Chrome / Edge / Firefox)** (fully quit first, preserves other sites):
+   - Clear ONLY `claude.ai`, `claude.com`, `anthropic.com` Cookies, `Local Storage`, `IndexedDB`, `Service Workers`, `Reporting and NEL`, `Preferences` site settings, and `History` (or use browser Site Data UI: `chrome://settings/content/all?searchSubpage=claude`, `chrome://settings/content/all?searchSubpage=anthropic`, `edge://settings/siteData`), and remove any old Claude extension (`fcoeoabgfenejglbffodgkkbkcdhcgfn`).
+
+### Step 6: Check IDE Extensions & Post-Wipe Gate
+- Check VS Code / Cursor / Windsurf (`%USERPROFILE%\.vscode\extensions`, `%APPDATA%\Code\User\globalStorage`) and JetBrains IDEs for old Claude extension tokens.
+- Verify **0 remaining traces** across `cmdkey /list`, `%APPDATA%`/`%LOCALAPPDATA%`, `%USERPROFILE%\.claude*`, and browsers **before** reinstalling official Claude Desktop and logging in with a new account on a clean exit IP.
 
 ## Phase 2: Dedicated Browser, Official Desktop & CLI Config
 

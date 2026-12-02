@@ -1,33 +1,99 @@
 # macOS Runbook: Trace Cleanup, Launchers & Firewall (LuLu Free / Vallum 6)
 
-## Phase 1: Complete Read-Only Audit & Trace Cleanup
+## Phase 1: From-Scratch Clean-Slate Trace Wipe (For a New Account After Ban / Account Switch)
 
-Run [../scripts/macos_audit_claude.py](../scripts/macos_audit_claude.py) first. Always separate **pure Claude remnants** from user backups or firewall infrastructure before deleting.
+Goal: eliminate **every** local credential, Org/Account UUID, `userID`, `anthropic-device-id`, `ajs_anonymous_id`, cookie, LocalStorage/IndexedDB, GPU cache, and IDE extension token from the previous account **before** the new account ever logs in—without breaking unrelated websites or user work backups.
 
-### Commonly Missed macOS Traces
-1. **Keychain**:
-   - `login.keychain-db`: `Claude Safe Storage`, `Claude Code-credentials`, `claude-code`, `com.anthropic.claudefordesktop`. Verify via `security dump-keychain` (metadata only, never print secrets).
-   - **Blind spot**: iCloud Keychain / macOS Passwords app (Data Protection Keychain) cannot be read by `security`; always instruct the user to manually search `claude` and `anthropic` in the Passwords app and Keychain Access (Local Items / iCloud).
-2. **Official App & CLI Directories**:
-   - `~/Library/Application Support/Claude/` (contains account/org UUID dirs under `local-agent-mode-sessions/`, `claude-code-sessions/`, `Partitions/cowork-file-preview/` with `Trust Tokens` & `Local Storage`, `plan-usage-history.json`, `git-shadow/`).
-   - `~/.claude/`, `~/.claude.json`, `~/.claude.json.backup`, `~/.local/share/claude`, `~/.local/state/claude`, `~/.cache/claude`.
-   - `~/Library/Caches/com.anthropic.claudefordesktop*`, `~/Library/Caches/claude-cli-nodejs`, `~/Library/HTTPStorages/com.anthropic.claudefordesktop*`, `~/Library/Preferences/com.anthropic.claudefordesktop*.plist`, `~/Library/Saved Application State/com.anthropic.claudefordesktop*.savedState`, `~/Library/Logs/Claude`.
-3. **Deep System Caches (Almost Always Missed)**:
-   - `$(getconf DARWIN_USER_CACHE_DIR)/com.anthropic.claudefordesktop` and `.helper` (Metal GPU caches).
-   - `$(getconf DARWIN_USER_TEMP_DIR)/_private_tmp_claude-*` and `/private/tmp/claude-*`.
-   - `~/Library/Application Support/CrashReporter/Claude*.plist`.
-   - `~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.anthropic.claudefordesktop.sfl*` (requires Full Disk Access).
-   - Flush preference memory cache after deleting plists: `killall cfprefsd`.
-4. **Regular Browsers (Surgical Cleanup — Preserves Other Sites)** *(requires Full Disk Access)*:
-   - **Safari** (often hides `anthropic-device-id`, `ajs_anonymous_id`, `cf_clearance`, `__cf_bm`):
-     - Quit Safari and stop `com.apple.Safari.History` and `nsurlstoraged`.
-     - Parse `~/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies`, drop ONLY cookies whose domain matches `claude` or `anthropic`, rebuild pages, recompute the big-endian 32-bit checksum (`sum(page[0::4]) & 0xFFFFFFFF` across all pages), preserve the trailing Apple policy `bplist00` after the 4-byte checksum, and atomically replace.
-     - Walk `~/Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData` and delete any hash directory whose `origin` file contains `claude.ai` or `anthropic.com`.
-     - Delete matching `claude.ai`/`anthropic.com` rows from `~/Library/Safari/History.db` (`history_visits` + `history_items` + `history_tombstones`), then `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`.
-   - **Google Chrome / Edge / Brave** (gracefully quit browser first via `osascript`!):
-     - Clean `Cookies` / `Network/Cookies` (SQLite), `Reporting and NEL`, `History`, `Network Action Predictor`, `Shortcuts`, and prune `claude.ai` / `claude.com` / `anthropic.com` keys from `Preferences` JSON.
-     - Note on `Local Storage/leveldb`: byte hits in `.ldb` files may be already-deleted tombstones (`type=0x00` in the 8-byte internal key trailer) waiting for compaction; verify before touching LevelDB.
-   - **Firefox**: check `cookies.sqlite`, `places.sqlite`, and `storage/default/*claude*`.
+Run [../scripts/macos_audit_claude.py](../scripts/macos_audit_claude.py) first to inventory everything on disk, confirm scope with the user (preserve personal work backups & active firewall/proxy infrastructure), then execute Steps 1–7 in order:
+
+### Step 1: Quit All Claude & Browser Processes First
+Quit every running Claude Desktop, Claude Code CLI, dedicated browser, and regular browser so nothing flushes old state back to disk on exit:
+```bash
+osascript -e 'tell application "Claude" to quit' 2>/dev/null || true
+osascript -e 'tell application "Google Chrome Beta" to quit' 2>/dev/null || true
+osascript -e 'tell application "Google Chrome" to quit' 2>/dev/null || true
+osascript -e 'tell application "Safari" to quit' 2>/dev/null || true
+pkill -f "/Applications/Claude.app" 2>/dev/null || true
+```
+
+### Step 2: Sign Out & Uninstall Old Binaries / CLI (Optional Clean Reinstall)
+If starting completely from scratch or migrating off legacy custom-build wrappers:
+```bash
+claude auth logout 2>/dev/null || true
+claude uninstall 2>/dev/null || true
+npm uninstall -g @anthropic-ai/claude-code 2>/dev/null || true
+brew uninstall --cask claude-code 2>/dev/null || true
+rm -rf ~/.local/bin/claude /Applications/Claude.app
+```
+
+### Step 3: Purge Keychain Credentials & Safe Storage Keys
+1. **Login Keychain (`login.keychain-db`)**:
+   ```bash
+   for svc in \
+     "Claude Safe Storage" \
+     "Claude Code-credentials" \
+     "claude-code" \
+     "claude-code-credentials" \
+     "com.anthropic.claudefordesktop" \
+     "Chrome Beta Safe Storage"; do
+     security delete-generic-password -s "$svc" 2>/dev/null || true
+   done
+   ```
+   *(Also run `security dump-keychain ~/Library/Keychains/login.keychain-db | grep -iE 'claude|anthropic'` to catch any hashed variants like `Claude Code-credentials-<hash>` created by custom `CLAUDE_CONFIG_DIR`.)*
+2. **Manual Blind Spot (Required)**: macOS **Passwords app / iCloud Keychain** (Data Protection Keychain) cannot be read or deleted by `security`. Instruct the user to search `claude` and `anthropic` in **Passwords** and **Keychain Access → Local Items / iCloud** and remove any saved passwords, passkeys, or Sign in with Apple entries.
+
+### Step 4: Wipe Official App Data, CLI State & Deep System Caches
+```bash
+# Official Claude Desktop (Account/Org UUIDs, cowork-file-preview Trust Tokens/LocalStorage, plan history, git-shadow)
+rm -rf ~/Library/Application\ Support/Claude
+rm -rf ~/Library/Caches/com.anthropic.claudefordesktop*
+rm -rf ~/Library/HTTPStorages/com.anthropic.claudefordesktop*
+rm -f  ~/Library/Preferences/com.anthropic.claudefordesktop*.plist
+rm -rf ~/Library/Saved\ Application\ State/com.anthropic.claudefordesktop*.savedState
+rm -rf ~/Library/Logs/Claude
+
+# Official Claude Code CLI (userID, telemetry/statsig IDs, projects, sessions)
+rm -rf ~/.claude ~/.claude.json ~/.claude.json.backup
+rm -rf ~/.local/share/claude ~/.local/state/claude ~/.cache/claude
+rm -rf ~/Library/Caches/claude-cli-nodejs
+
+# Deep macOS caches & crash/recent traces (almost always missed)
+DARWIN_C=$(getconf DARWIN_USER_CACHE_DIR)
+DARWIN_T=$(getconf DARWIN_USER_TEMP_DIR)
+rm -rf "${DARWIN_C}com.anthropic.claudefordesktop" "${DARWIN_C}com.anthropic.claudefordesktop.helper"
+rm -f  "${DARWIN_T}"_private_tmp_claude-*
+rm -rf /private/tmp/claude-*
+rm -f  ~/Library/Application\ Support/CrashReporter/Claude*.plist
+rm -f  ~/Library/Application\ Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/com.anthropic.claudefordesktop.sfl*
+
+# Flush macOS preference cache in memory
+killall cfprefsd 2>/dev/null || true
+```
+
+### Step 5: Reset Dedicated Browser Profile & Surgically Clean Regular Browsers *(Full Disk Access required for regular browsers)*
+1. **Reset Dedicated Claude Browser Profile** (nuke & recreate empty so zero old cookies/fingerprints/LocalStorage/extensions survive):
+   ```bash
+   rm -rf ~/Library/Application\ Support/ClaudeBrowserProfile
+   rm -rf ~/Library/Caches/Google/Chrome\ Beta  # or Brave/Edge dedicated cache
+   ```
+   *(Also wipe any legacy custom browser profile/cache such as `~/Library/Application Support/ClaudeGuard/Chrome` & `~/Library/Caches/ClaudeGuard/Chrome`.)*
+2. **Safari (Surgical — preserves all other sites)**:
+   - Stop `com.apple.Safari.History` and `nsurlstoraged` first.
+   - Parse `~/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies`, drop ONLY cookies whose domain matches `claude` or `anthropic` (eliminates `anthropic-device-id`, `ajs_anonymous_id`, `cf_clearance`, `__cf_bm`, `__ssid`), rebuild pages, recompute the big-endian 32-bit checksum (`sum(page[0::4]) & 0xFFFFFFFF` across all pages), preserve the trailing Apple policy `bplist00` after the 4-byte checksum, and atomically replace.
+   - Walk `~/Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData` and delete any hash directory whose `origin` file contains `claude.ai` or `anthropic.com`.
+   - Delete matching `claude.ai`/`anthropic.com` rows from `~/Library/Safari/History.db` (`history_visits` + `history_items` + `history_tombstones`), then `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`.
+3. **Google Chrome / Edge / Brave** (must be fully quit first!):
+   - Delete matching `claude`/`anthropic` rows from `Cookies` / `Network/Cookies`, `Reporting and NEL`, `History`, `Network Action Predictor`, `Shortcuts`, and prune `claude.ai` / `claude.com` / `anthropic.com` keys from `Preferences` JSON; remove any installed Claude extension (`fcoeoabgfenejglbffodgkkbkcdhcgfn`).
+   - Note on `Local Storage/leveldb`: byte hits in `.ldb` files may be already-deleted tombstones (`type=0x00` in the 8-byte internal key trailer) waiting for compaction; verify before modifying LevelDB.
+4. **Firefox**: clean matching rows from `cookies.sqlite`, `places.sqlite`, and delete `storage/default/*claude*` / `*anthropic*`.
+
+### Step 6: Check IDE Extensions
+If the banned account was used inside IDE extensions, sign out and clear extension storage in VS Code / Cursor / Windsurf (`~/.vscode/extensions`, `~/.cursor/extensions`, `~/Library/Application Support/Code|Cursor/User/globalStorage`) and JetBrains IDEs.
+
+### Step 7: Post-Wipe Verification Gate (Before New Account Login)
+1. Re-run [../scripts/macos_audit_claude.py](../scripts/macos_audit_claude.py) and confirm **0 remaining Claude/Anthropic traces** across Keychain, `~/Library`, `~/.claude*`, `/var/folders`, and all browsers.
+2. Ensure the new account uses a **clean exit IP/node** (do not reuse a flagged/dirty exit IP), fresh account credentials/payment method, and launches strictly through the isolated browser/desktop launchers behind the verified firewall.
+3. Optional: reboot once to clear any residual in-memory `lsd` / `sharedfilelistd` / `mDNSResponder` caches.
 
 ## Phase 2: Dedicated Browser & Desktop Launchers
 
