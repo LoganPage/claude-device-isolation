@@ -19,6 +19,13 @@ End-to-end procedure for (1) from-scratch **clean-slate trace wiping** after an 
 
 用于端到端完成：（1）**上一个 Claude 账号被封后、为新号创造彻底干净环境的全量清痕**（从退登/卸载/清钥匙串与凭据管理器/清设备指纹 Cookie 与深层缓存，且不伤其他网站登录态）；（2）用官方自动更新版应用替代旧特供套壳版；（3）通过系统级防火墙将出站流量锁死到本机固定代理端口（默认 `127.0.0.1:17990`）；（4）强制执行三路实时通断验收。
 
+## Workflows (Decoupled — Always Start Read-Only) / 分离工作流（默认只读起步）
+
+Never mix routine isolation setup with destructive session/credential deletion without explicit user confirmation:
+1. **Workflow A — Read-Only Audit (Default Entry)**: Run the auditor first and clearly separate **`FOUND`**, **`CLEAN`**, and **`UNVERIFIED`** (e.g., TCC-blocked paths, DB read errors, or iCloud Passwords app).
+2. **Workflow B — Destructive Clean-Slate Wipe (Opt-In Only)**: Only when preparing for a new account after a ban/account switch and explicitly confirmed by the user; wipes credentials, UUIDs, browser cookies, and caches while preserving user work backups and non-Claude websites.
+3. **Workflow C — Proxy, Isolated Launchers, Firewall & Live Verification**: Configure proxy listener + isolated apps + OS firewall + control-verified acceptance tests.
+
 ## Core Architecture / 核心架构（跨平台通用）
 
 0. **Proxy Layer — Clash Verge / Mihomo Dedicated Listener + Selector Group / 代理层：独立监听端口 + 专属策略组**
@@ -50,10 +57,11 @@ End-to-end procedure for (1) from-scratch **clean-slate trace wiping** after an 
    - Install the official `Claude` desktop app normally (auto-updates work cleanly).
    - **Critical pitfall (Claude Desktop `6.28899.6+` / Electron 45+) / 关键避坑**：Passing `--host-resolver-rules` on the command line causes Claude Desktop to exit immediately (`Claude: refusing to start — a debugging or network-override switch is present on the command line`). / 严禁给新版 Claude 桌面端传 `--host-resolver-rules`，否则会触发安全校验直接退出。
    - Pass **only** `--proxy-server="http://127.0.0.1:<PROXY_PORT>"`, `--disable-quic`, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, plus proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY=127.0.0.1,localhost`, `CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1`).
-3. **Claude Code CLI — System-Level `managed-settings.json` / 系统级托管配置**
-   - macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`
-   - Windows: `C:\ProgramData\ClaudeCode\managed-settings.json`
-   - Pin `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper & lower case) to `http://127.0.0.1:<PROXY_PORT>`, `NO_PROXY=127.0.0.1,localhost`, and `CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1`. Remove legacy `processWrapper` / `group-launcher` keys when migrating off old custom-gate setups.
+3. **Claude Code CLI — System-Level `managed-settings.json` & Child-Process Boundary / 系统级托管配置与子进程边界**
+   - **macOS**: `/Library/Application Support/ClaudeCode/managed-settings.json`
+   - **Windows**: **`C:\Program Files\ClaudeCode\managed-settings.json`** (drop-ins: `C:\Program Files\ClaudeCode\managed-settings.d\*.json`). *Do NOT write to deprecated `C:\ProgramData\ClaudeCode\managed-settings.json` (no longer read by current Claude Code).*
+   - Merge `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper & lower case) → `http://127.0.0.1:<PROXY_PORT>`, `NO_PROXY=127.0.0.1,localhost`, and `CLAUDE_CODE_PROXY_RESOLVES_HOSTS=1` after backing up any existing file. Verify the active policy inside Claude Code CLI with `/status`.
+   - **`processWrapper` & subprocess boundary**: Only remove a **broken/uninstalled** legacy wrapper path (e.g., removed `group-launcher`). Note that `processWrapper` is Anthropic's official macOS/Linux setting for wrapping Claude Code background/child processes with network controls. Lock standalone native `claude` CLI binaries in the firewall as well, and explicitly audit **MCP child processes, IDE hosts, and Node-hosted CLIs** separately (proxy env vars alone do not guarantee firewall isolation for arbitrary child binaries).
 4. **OS Firewall Enforcement / 系统级防火墙锁死**
    - **macOS Option A — LuLu 4.x (Free & Open-Source)**: Disable `Allow DNS Traffic` (`allowDNS=false`) and `Allow Localhost` (`allowLocalHost=false`, which also blocks wrong loopback ports like `7897`!), keep `Allow Apple Programs` ON, and add **Directory Rules** (`/*`) for the dedicated browser, `/Applications/Claude.app/*`, `~/Library/Application Support/Claude/claude-code/*`, and `~/Library/Caches/com.anthropic.claudefordesktop.ShipIt/*`: `Allow 127.0.0.1:<PROXY_PORT>` + `Block ^.*$:*` (Regex). See [references/macos.md](./references/macos.md).
    - **macOS Option B — Vallum 6 (Paid, $15)**: Place `ALLOW (Quick) TCP 127.0.0.1:<PROXY_PORT>` + `BLOCK (Quick) ALL` **above** Vallum's default global `ALLOW (Quick) UDP 53/5353` rule. See [references/macos.md](./references/macos.md).
@@ -70,8 +78,13 @@ End-to-end procedure for (1) from-scratch **clean-slate trace wiping** after an 
 
 ## Mandatory Verification Before Declaring Done / 强制验收标准
 
-Always verify with live tests (never rely on config files alone):
-1. **Allow test / 放行测试**: Headless `Google Chrome Beta` with `--proxy-server=http://127.0.0.1:<PROXY_PORT>` fetching `https://ipinfo.io/country` returns the expected target country (e.g., `SG`).
-2. **Direct block test / 公网直连拦截测试**: Headless `Google Chrome Beta` with `--no-proxy-server` fetching `https://1.1.1.1/cdn-cgi/trace` and `https://www.apple.com/robots.txt` is **hard-blocked** (empty / failure).
-3. **Wrong loopback port test / 错误回环端口测试** (blocked by **Windows Defender** and **macOS LuLu** with `allowLocalHost=false`; on macOS **Vallum 6**, `rule_allowLoopback` permits loopback while blocking 100% of public internet): Headless browser with `--proxy-server=http://127.0.0.1:7897` is blocked on Windows Defender and macOS LuLu (`allowLocalHost=false`).
-4. **Live process audit / 实时连接审计**: Confirm running `Google Chrome Beta` and `Claude` `NetworkService` processes have `ESTABLISHED` TCP sockets **only** to `127.0.0.1:<PROXY_PORT>` (zero direct public IPs, zero fallback to general proxy port `7897`).
+Always distinguish **real firewall blocking** from generic network failures using unblocked control probes, and emit explicit **`PASS` / `FAIL` / `UNVERIFIED`** verdicts:
+1. **Control reachability / 对照组可达性**: Verify unblocked `curl` succeeds on `127.0.0.1:<PROXY_PORT>`, `127.0.0.1:<ALT_PORT>`, and direct `https://www.apple.com/robots.txt`. If a control fails, mark the corresponding block test **`UNVERIFIED`** (never `PASS`!).
+2. **Browser firewall tests / 隔离浏览器三路实测**:
+   - `127.0.0.1:<PROXY_PORT>` → returns valid expected 2-letter country code (`PASS` only on exact match).
+   - `--no-proxy-server` direct public outbound → fails/empty **while unblocked control succeeds** (`PASS`; timeouts are `UNVERIFIED`, never silently treated as blocked!).
+   - Wrong loopback port (`127.0.0.1:7897`) → blocked on **Windows Defender** and **macOS LuLu (`allowLocalHost=false`)**; on macOS **Vallum 6**, `rule_allowLoopback` permits loopback while blocking 100% of public internet.
+3. **Claude Desktop & Claude Code CLI live verification / 桌面端与 CLI 实测**:
+   - Run `claude` → `/status` to confirm `managed-settings.json` is loaded from the official system path.
+   - Verify Browser, Desktop, and CLI work when `127.0.0.1:<PROXY_PORT>` is UP, and **fail closed** (no direct fallback) when the proxy listener is stopped or switched to `REJECT`.
+   - Inspect live connections (`lsof` / `Get-NetTCPConnection`) while remembering that TCP snapshots are point-in-time only and do not observe DNS, UDP, or short-lived flows (use firewall flow monitors for full visibility).

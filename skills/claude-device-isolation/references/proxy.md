@@ -64,13 +64,17 @@ function main(config, profileName) {
   const available = new Set(config.proxies.map((p) => p.name));
   const validNodes = APPROVED_NODES.filter((n) => available.has(n));
 
-  if (!config["proxy-groups"].some((g) => g.name === GROUP_NAME)) {
-    config["proxy-groups"].unshift({
-      name: GROUP_NAME,
-      type: "select",
-      proxies: validNodes.concat(["REJECT"]),
-    });
-  }
+  // Always REPLACE any pre-existing group with GROUP_NAME so an upstream subscription
+  // cannot smuggle DIRECT or unapproved nodes under the same name.
+  // Fails closed to ["REJECT"] if none of APPROVED_NODES exist.
+  config["proxy-groups"] = config["proxy-groups"].filter(
+    (g) => g.name !== GROUP_NAME
+  );
+  config["proxy-groups"].unshift({
+    name: GROUP_NAME,
+    type: "select",
+    proxies: validNodes.length > 0 ? validNodes.concat(["REJECT"]) : ["REJECT"],
+  });
 
   // Optional guard: block Claude domains on the default daily proxy port (e.g., 7897)
   // so regular browsers never accidentally visit Claude on a wrong node.

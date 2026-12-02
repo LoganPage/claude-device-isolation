@@ -81,7 +81,9 @@ Get-ChildItem "$env:TEMP\claude*" -ErrorAction SilentlyContinue | Remove-Item -R
      `--proxy-server="http://127.0.0.1:17990" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp`
      *(Do NOT pass `--host-resolver-rules` — modern Claude Desktop rejects it and exits with code 1.)*
 5. **Claude Code CLI System-Level Config**:
-   - Write `C:\ProgramData\ClaudeCode\managed-settings.json` (admin write, users read):
+   - **Official current Windows path**: **`C:\Program Files\ClaudeCode\managed-settings.json`** (drop-in fragments also supported under `C:\Program Files\ClaudeCode\managed-settings.d\*.json`).
+   - *(Warning: `C:\ProgramData\ClaudeCode\managed-settings.json` is **deprecated and ignored** by current Claude Code — do NOT write there; warn and remove it if left over from old setups.)*
+   - Back up any existing `managed-settings.json` first and **merge** only the proxy keys (do not wipe unrelated enterprise policies):
      ```json
      {
        "env": {
@@ -98,6 +100,7 @@ Get-ChildItem "$env:TEMP\claude*" -ErrorAction SilentlyContinue | Remove-Item -R
        "disableDeepLinkRegistration": true
      }
      ```
+   - After writing, run `/status` inside Claude Code CLI to verify that the managed policy source and proxy settings are actually loaded.
 
 ## Phase 3: Windows Defender Firewall (WFP) Carve-Out Locking
 
@@ -113,7 +116,15 @@ Unlike macOS PF/Vallum, Windows Defender Firewall allows unmatched outbound traf
 3. **Block `127.0.0.1` UDP on all ports**:
    - `-Protocol UDP -RemoteAddress "127.0.0.1"`
 
-### Critical MSIX Pitfall for Official Claude Desktop
-If Claude Desktop is installed as an MSIX/Store package (`C:\Program Files\WindowsApps\Claude_<version>...`), **never bind firewall rules by `-Program <path>`**, because every auto-update changes the `<version>` folder and silently breaks path-based rules.
-- Instead, resolve its Package SID (`(Get-AppxPackage *Claude*).PackageFamilyName` → convert to SID via `NetworkIsolationEnumAppContainers` or `netsh` / `ConvertTo-PackageSid` / `Get-NetFirewallRule` / `New-NetFirewallRule -Package <SID>`), and bind all 3 carve-out Block rules to `-Package <SID>`!
-- Use [../scripts/windows_setup_firewall.ps1](../scripts/windows_setup_firewall.ps1) (run as Administrator) to automate both Chrome Beta + Claude Desktop (auto-detecting MSIX vs Win32) and run the 3-way verification.
+### Coverage Boundaries & Safety Guarantees
+- **MSIX Claude Desktop**: Never bind by versioned `C:\Program Files\WindowsApps\Claude_<version>...` paths (auto-updates break path rules). Resolve `PackageFamilyName` → Package SID via `DeriveAppContainerSidFromAppContainerName` and bind with `New-NetFirewallRule -Package <SID>`.
+- **Standalone Claude Code CLI**: [../scripts/windows_setup_firewall.ps1](../scripts/windows_setup_firewall.ps1) also auto-discovers native `claude.exe` (`%USERPROFILE%\.local\bin\claude.exe`, `%LOCALAPPDATA%\Programs\claude\claude.exe`, `Get-Command claude`, plus `-ExtraExePaths`) and applies the same 3 carve-out rules.
+- **Explicit boundary (Node CLI, MCP child processes & IDE hosts)**: Do **not** blindly block global `node.exe` or IDE binaries unless dedicated to Claude, as that breaks unrelated tools. Audit MCP servers, IDE extensions, and spawned background tools separately.
+- **Zero-gap updates & fixed rule group**: The script uses a **fixed rule group (`ClaudeIsolation`)**, validates all targets before touching rules, stages new rules first (rolling back on error), and prunes old/legacy `ClaudeIsolation-*` rules only after staging succeeds.
+
+### Mandatory Verification (Browser + Desktop + CLI)
+1. Run [../scripts/windows_setup_firewall.ps1](../scripts/windows_setup_firewall.ps1) (as Administrator) — verifies unblocked `curl.exe` control reachability first, then prints explicit `PASS` / `FAIL` / `UNVERIFIED` verdicts for allowed port (`17990`), blocked loopback port (`7897`), and blocked direct public outbound (`apple.com/robots.txt`).
+2. **Claude Desktop & CLI live verification**:
+   - Run `claude` → `/status` to confirm `C:\Program Files\ClaudeCode\managed-settings.json` is loaded.
+   - Verify Desktop and CLI work when `127.0.0.1:<PROXY_PORT>` is UP, and **fail closed** (no direct fallback) when the dedicated proxy listener is temporarily stopped or switched to `REJECT`.
+   - Remember that `Get-NetTCPConnection` is a point-in-time TCP snapshot and does not observe DNS, UDP, or short-lived flows.

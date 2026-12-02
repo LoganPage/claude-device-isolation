@@ -91,7 +91,7 @@ killall cfprefsd 2>/dev/null || true
 If the banned account was used inside IDE extensions, sign out and clear extension storage in VS Code / Cursor / Windsurf (`~/.vscode/extensions`, `~/.cursor/extensions`, `~/Library/Application Support/Code|Cursor/User/globalStorage`) and JetBrains IDEs.
 
 ### Step 7: Post-Wipe Verification Gate (Before New Account Login)
-1. Re-run [../scripts/macos_audit_claude.py](../scripts/macos_audit_claude.py) and confirm **0 remaining Claude/Anthropic traces** across Keychain, `~/Library`, `~/.claude*`, `/var/folders`, and all browsers.
+1. Re-run [../scripts/macos_audit_claude.py](../scripts/macos_audit_claude.py) and inspect both `FOUND` and `UNVERIFIED` counts. Never claim "0 traces" if `UNVERIFIED > 0` (e.g., TCC-blocked browser folders or iCloud Passwords app still require manual verification or Full Disk Access).
 2. Ensure the new account uses a **clean exit IP/node** (do not reuse a flagged/dirty exit IP), fresh account credentials/payment method, and launches strictly through the isolated browser/desktop launchers behind the verified firewall.
 3. Optional: reboot once to clear any residual in-memory `lsd` / `sharedfilelistd` / `mDNSResponder` caches.
 
@@ -148,16 +148,21 @@ If the banned account was used inside IDE extensions, sign out and clear extensi
      2. `/Applications/Claude.app/*` (covers `Claude`, `Claude Helper`, `chrome_crashpad_handler`, `ShipIt`)
      3. `~/Library/Application Support/Claude/claude-code/*` (embedded Claude Code binary)
      4. `~/Library/Caches/com.anthropic.claudefordesktop.ShipIt/*` (Claude Desktop auto-updater staging)
-   - **Two rules for each directory**:
+     5. **Standalone Claude Code CLI** (if installed natively/Homebrew): `~/.local/share/claude/*`, `~/.local/bin/claude`, and `/opt/homebrew/Caskroom/claude-code/*` (check actual target with `readlink -f "$(which claude)"`).
+   - **Two rules for each target**:
      - **Rule 1 (ALLOW proxy)**: Scope/Path = `<dir>/*`, Action = **Allow**, Remote Address = `127.0.0.1`, Remote Port = `17990`
      - **Rule 2 (BLOCK all else)**: Scope/Path = `<dir>/*`, Action = **Block**, Remote Address = `^.*$` (**Regex checked**), Remote Port = `*`
-   - *(Tip: After adding rules, check that no duplicate wildcard `Allow *:*` rule exists for `com.anthropic.claudefordesktop*` or the dedicated browser.)*
+   - *(Tip: Check that no duplicate wildcard `Allow *:*` rule exists for `com.anthropic.claudefordesktop*` or the dedicated browser. Also note explicit boundaries: npm/Node-hosted CLI, MCP child processes, and IDE hosts run under separate binaries and must be audited separately — on macOS/Linux, Anthropic's official `processWrapper` setting can wrap Claude Code background/child processes with network controls.)*
 
 ### Option B: Vallum 6 (Paid, $15)
 
-- **Critical Ordering Pitfall**: Vallum's default outbound rule `[2]` is `ALLOW (Quick) path=/ proto=udp ports=['53:53', '5353:5353']`. Place the 4 `Quick` rules for `/Applications/Google Chrome Beta.app` and `/Applications/Claude.app` **at indices `0..3` (above the `53/5353` rule)** so direct DNS and mDNS are also blocked.
+- **Critical Ordering Pitfall**: Vallum's default outbound rule `[2]` is `ALLOW (Quick) path=/ proto=udp ports=['53:53', '5353:5353']`. Place the `Quick` rules for `/Applications/Google Chrome Beta.app`, `/Applications/Claude.app`, and any standalone native `claude` CLI binary **at the top of outbound rules (above the `53/5353` rule)** so direct DNS and mDNS are also blocked.
 - **SIP Reload Pitfall**: `it.murus.Vallum.AFW` is a SIP-protected System Extension and cannot be restarted via `sudo kill`. Editing `/Library/Application Support/Vallum/Vallum 6/vallum.conf` directly on disk will NOT take effect until imported through **Vallum Configurator → `Import/Export` → `Import...`** (requires registered Vallum license), or toggling the Network Filter / rebooting.
 - **Loopback Note**: Vallum 6's `rule_allowLoopback` permits `127.0.0.1` loopback traffic (so it blocks 100% of public internet connections, while the dedicated launchers enforce `127.0.0.1:<PORT>` rather than general proxy port `7897`).
 
 ### Verification (Both LuLu & Vallum 6)
-- Run [../scripts/macos_verify_firewall.py](../scripts/macos_verify_firewall.py) (pass `--browser-bin "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"` if using Brave/Edge with LuLu).
+- Run [../scripts/macos_verify_firewall.py](../scripts/macos_verify_firewall.py) (pass `--expect-country SG`, `--browser-bin` if using Brave/Edge, and `--expect-loopback-block` when using LuLu with `allowLocalHost=false`). It runs unblocked `curl` reachability controls first so firewall blocks are never confused with generic network failures, and reports `PASS` / `FAIL` / `UNVERIFIED`.
+- **Interactive Desktop & CLI checks (mandatory)**:
+  - Run `claude` → `/status` to verify `/Library/Application Support/ClaudeCode/managed-settings.json` and proxy settings are active.
+  - Test Claude Desktop and Claude Code CLI with `127.0.0.1:<PORT>` UP (works) and temporarily DOWN / switched to `REJECT` (fails closed without direct fallback).
+  - Note: `lsof` only captures active TCP sockets at the sampling instant; use firewall flow monitors (Vallum Flows Monitor / LuLu Monitor) to inspect DNS, UDP, and short-lived connections.

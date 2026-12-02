@@ -62,7 +62,8 @@ skills/claude-device-isolation/
 - **macOS (LuLu Free or Vallum 6)**:
   - **LuLu 4.x (Free)**: Uses Directory Rules (`/*`) with `allowDNS=false` & `allowLocalHost=false` (blocking even `127.0.0.1:7897`), and documents the Chrome vs Chrome Beta Helper signing-ID collision (`com.google.Chrome.helper` / `EQHXZ8M8AV`) with two clean fixes (use Brave/Edge or Directory Rules for both).
   - **Vallum 6 (Paid)**: Places `Quick` Allow/Block rules **above** Vallum's default global `UDP 53/5353` rule so direct DNS/mDNS is blocked too; surgical Safari `Cookies.binarycookies` cleanup preserves non-Claude cookies and recomputes Apple's 32-bit checksum.
-- **Windows (Windows Defender Firewall)**: Because `Block` always overrides `Allow` in WFP, uses **3 carve-out `Block` rules** excluding only `TCP 127.0.0.1:<ProxyPort>` (blocking even fallback to `127.0.0.1:7897`). Automatically detects MSIX Claude Desktop and binds rules by **Package SID** (`DeriveAppContainerSidFromAppContainerName`) so rules survive automatic updates.
+- **Windows (Windows Defender Firewall)**: Because `Block` always overrides `Allow` in WFP, uses **3 carve-out `Block` rules** in a fixed rule group (`ClaudeIsolation`) with staging + rollback, excluding only `TCP 127.0.0.1:<ProxyPort>` (blocking even fallback to `127.0.0.1:7897`). Locks Chrome Beta, MSIX Claude Desktop by **Package SID** (`DeriveAppContainerSidFromAppContainerName`), and standalone native `claude.exe` CLI, and merges proxy settings into the official Windows policy path `C:\Program Files\ClaudeCode\managed-settings.json`.
+- **Control-Verified Acceptance (`PASS` / `FAIL` / `UNVERIFIED`)**: Runs unblocked `curl` reachability controls before asserting firewall blocks, decouples read-only audits (`FOUND` / `CLEAN` / `UNVERIFIED`) from destructive account-switch wipes, and documents explicit Desktop/CLI/MCP/IDE boundaries (including Anthropic's official `processWrapper` hook).
 
 ---
 
@@ -124,7 +125,8 @@ skills/claude-device-isolation/
 - **macOS（LuLu 免费版 / Vallum 6 任选）**：
   - **LuLu 4.x（免费开源）**：关闭 `Allow DNS Traffic` 和 `Allow Localhost`（连 `127.0.0.1:7897` 都能一起拦截），使用目录规则（`/*`）覆盖自动更新与子进程；并重点说明了 Chrome 与 Chrome Beta 的 Helper 共享签名 ID（`com.google.Chrome.helper` / `EQHXZ8M8AV`）的撞车坑及两种解法（改用 Brave/Edge，或把两个浏览器都改成目录规则）。
   - **Vallum 6（付费）**：4 条 `Quick` 放行/拦截规则必须**置顶在 Vallum 默认全局放行 `UDP 53/5353` 规则之前**；Safari 清理支持解析二进制 `Cookies.binarycookies` 仅剔除 Claude/Anthropic 域并重算 Apple 官方校验和。
-- **Windows（Windows Defender 防火墙）**：由于 WFP 中 `Block` 永远优先于 `Allow`，采用 **3 条挖空 `Block` 规则**仅留出 `TCP 127.0.0.1:<端口>`（连误连 `127.0.0.1:7897` 都能内核级拦死）；自动识别 MSIX 版 Claude Desktop 并通过 `DeriveAppContainerSidFromAppContainerName` 按 **Package SID** 绑定，确保官方自动更新后防火墙规则永不失效。
+- **Windows（Windows Defender 防火墙）**：由于 WFP 中 `Block` 永远优先于 `Allow`，采用固定规则组（`ClaudeIsolation`）+ 预检暂存与失败回滚机制部署 **3 条挖空 `Block` 规则**仅留出 `TCP 127.0.0.1:<端口>`（连误连 `127.0.0.1:7897` 都能内核级拦死）；覆盖 Chrome Beta、MSIX 版 Claude Desktop（按 `DeriveAppContainerSidFromAppContainerName` 转 **Package SID** 绑定，更新不失效）与独立原生 `claude.exe` CLI，并将代理配置备份合并写入官方 Windows 路径 `C:\Program Files\ClaudeCode\managed-settings.json`。
+- **带对照组的可信验收（`PASS` / `FAIL` / `UNVERIFIED`）**：先跑未拦截 `curl` 对照组确认目标本身可达，再判定浏览器拦截生效，杜绝把普通超时/断网误判为防火墙拦截；将只读审计（明确区分未发现与未检查）与破坏性清痕解耦，并明确标注 Desktop / CLI / MCP 子进程 / IDE 宿主边界与官方 `processWrapper` 用途。
 
 ---
 
