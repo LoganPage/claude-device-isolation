@@ -20,6 +20,20 @@ End-to-end procedure for (1) surgically wiping residual Claude/Anthropic traces 
 
 ## Core Architecture / 核心架构（跨平台通用）
 
+0. **Proxy Layer — Clash Verge / Mihomo Dedicated Listener + Selector Group / 代理层：独立监听端口 + 专属策略组**
+   - Do **not** rely on domain-suffix routing rules alone (new Anthropic/Claude domains, OAuth, CDNs, or MCP endpoints can slip through). / 不要只靠枚举域名分流（新域名、CDN、OAuth 回调容易漏网）。
+   - Create a dedicated `select` proxy group containing **only approved target-region nodes + `REJECT`** (e.g., `Claude-Dedicated-Group`), and bind a dedicated loopback HTTP listener in Clash Verge Global Merge (`Merge.yaml`) directly to that group:
+     ```yaml
+     listeners:
+       - name: Claude-Dedicated
+         type: http
+         listen: 127.0.0.1
+         port: 17990
+         proxy: "Claude-Dedicated-Group"
+     ```
+   - Mihomo listener-level `proxy:` bypasses the global rule table so **100% of traffic sent to `127.0.0.1:17990`** exits via the selected node in `Claude-Dedicated-Group` regardless of domain or daily proxy switching, while allowing instant GUI node switching (or `REJECT` kill-switch) without touching launchers or firewall rules. / `listeners.proxy` 直接绕过全局规则表，发往 `17990` 的全部流量均走专属策略组选定节点，不受日常切节点影响，同时仍可在面板一键切换备用节点或 `REJECT` 断流。
+   - *(Optional guard)* On the default daily proxy port (e.g., `7897`), add `DOMAIN-SUFFIX` → `REJECT` rules for `claude.ai`, `claude.com`, `anthropic.com`, `claude.app`, `claudeusercontent.com`, `claudemcpcontent.com` in Global Script (`Script.js`) so regular browsers can never accidentally open Claude on a wrong node.
+
 1. **Dedicated Browser — Official `Google Chrome Beta` / 专用隔离浏览器**
    - Never reuse a secondary Profile inside regular `Google Chrome` (profiles share the main process, so proxy/DNS flags are ignored when Chrome is running, and firewalls cannot isolate a single profile). / 切勿只用日常 Chrome 的多 Profile（共享主进程导致启动参数失效且防火墙无法单独封锁）。
    - `Google Chrome Beta` provides an independent binary path, independent Bundle ID / DPAPI encryption key, independent Keychain (`Chrome Beta Safe Storage`), and official auto-updates.
