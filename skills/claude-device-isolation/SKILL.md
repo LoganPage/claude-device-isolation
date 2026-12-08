@@ -65,7 +65,7 @@ Never mix routine isolation setup with destructive session/credential deletion w
 4. **OS Firewall Enforcement / 系统级防火墙锁死**
    - **macOS Option A — LuLu 4.x (Free & Open-Source)**: Disable `Allow DNS Traffic` (`allowDNS=false`) and `Allow Localhost` (`allowLocalHost=false`, which also blocks wrong loopback ports like `7897`!), keep `Allow Apple Programs` ON, and add **Directory Rules** (`/*`) for the dedicated browser, `/Applications/Claude.app/*`, `~/Library/Application Support/Claude/claude-code/*`, and `~/Library/Caches/com.anthropic.claudefordesktop.ShipIt/*`: `Allow 127.0.0.1:<PROXY_PORT>` + `Block ^.*$:*` (Regex). See [references/macos.md](./references/macos.md).
    - **macOS Option B — Vallum 6 (Paid, $15)**: Place `ALLOW (Quick) TCP 127.0.0.1:<PROXY_PORT>` + `BLOCK (Quick) ALL` **above** Vallum's default global `ALLOW (Quick) UDP 53/5353` rule. See [references/macos.md](./references/macos.md).
-   - **Windows — Windows Defender Firewall (Built-in, Free)**: Because `Block` always overrides `Allow` in WFP, do **not** write Allow + Block-All. Use **3 carve-out `Block` rules** excluding only `TCP 127.0.0.1:<PROXY_PORT>`, and bind MSIX Claude Desktop by `-Package <PackageSID>` instead of versioned `WindowsApps` paths. See [references/windows.md](./references/windows.md).
+   - **Windows — Windows Defender Firewall + persistent WFP sublayer (Built-in, Free)**: Because `Block` always overrides `Allow` in WFP, do **not** write Allow + Block-All. Use **3 carve-out `Block` rules** excluding only `TCP 127.0.0.1:<PROXY_PORT>`, and bind MSIX Claude Desktop by `-Package <PackageSID>` instead of versioned `WindowsApps` paths. Defender's own sublayer **permits loopback at max weight**, so the loopback part (wrong ports like `7897`, loopback UDP, IPv6) must be enforced by a **dedicated persistent WFP sublayer** (4 filters per binary). Bind **every** Squirrel binary (`app-<version>\claude.exe` is the one that connects — not the root stub), Desktop-bundled Claude Code, and IDE-extension `claude.exe`. Windows-only extra layers: **NRPT → Clash fake-ip DNS** for Claude namespaces (per-app firewall rules cannot stop DNS sent by `svchost`), a **SYSTEM watchdog** for the auto-update gap, `PROCESS-PATH-REGEX` fallback rules, and exit-country-checking launchers in admin-only `C:\Program Files\ClaudeIsolation\`. See [references/windows.md](./references/windows.md).
 
 ## Platform Guides & Helper Scripts / 平台指南与脚本
 
@@ -73,8 +73,11 @@ Never mix routine isolation setup with destructive session/credential deletion w
 - **macOS full runbook**: [references/macos.md](./references/macos.md)
   - Read-only trace auditor: [scripts/macos_audit_claude.py](./scripts/macos_audit_claude.py)
   - Live 3-way firewall verifier: [scripts/macos_verify_firewall.py](./scripts/macos_verify_firewall.py)
-- **Windows full runbook**: [references/windows.md](./references/windows.md)
-  - Defender Firewall carve-out + verifier script: [scripts/windows_setup_firewall.ps1](./scripts/windows_setup_firewall.ps1)
+- **Windows full runbook**: [references/windows.md](./references/windows.md) (threat model, firewall + WFP, DNS/NRPT, auto-update watchdog, verification, known limitations)
+  - One-shot setup (firewall + managed-settings merge + 3-way probe): [scripts/windows_setup_firewall.ps1](./scripts/windows_setup_firewall.ps1)
+  - Defender carve-out + persistent WFP sublayer deployment (atomic, state file): [scripts/windows_apply_firewall.ps1](./scripts/windows_apply_firewall.ps1)
+  - Read-only invariant verifier with baseline fingerprint: [scripts/windows_verify_isolation.ps1](./scripts/windows_verify_isolation.ps1)
+  - SYSTEM watchdog for newly updated, unbound Claude binaries: [scripts/windows_watchdog.ps1](./scripts/windows_watchdog.ps1)
 
 ## Mandatory Verification Before Declaring Done / 强制验收标准
 
@@ -88,3 +91,4 @@ Always distinguish **real firewall blocking** from generic network failures usin
    - Run `claude` → `/status` to confirm `managed-settings.json` is loaded from the official system path.
    - Verify Browser, Desktop, and CLI work when `127.0.0.1:<PROXY_PORT>` is UP, and **fail closed** (no direct fallback) when the proxy listener is stopped or switched to `REJECT`.
    - Inspect live connections (`lsof` / `Get-NetTCPConnection`) while remembering that TCP snapshots are point-in-time only and do not observe DNS, UDP, or short-lived flows (use firewall flow monitors for full visibility).
+4. **Windows invariant audit / 防回归验收**: run `scripts/windows_verify_isolation.ps1 -ExpectCountry <CC> -SaveBaseline` once on a known-good state, then before and after **every** change (including changes made by AI agents). Any new `FAIL` (e.g. listener/group fingerprint changed, unbound running Claude binary, WFP count drift, leak probe) means roll back. Judge live probes by expected content (`loc=XX`), never by "the page returned something".
