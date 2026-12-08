@@ -47,11 +47,14 @@ skills/claude-device-isolation/
 ├── references/
 │   ├── proxy.md                       # Clash Verge Rev (Merge.yaml + Script.js), Mihomo & Sing-box templates
 │   ├── macos.md                       # macOS trace cleanup, launchers, LuLu (free) & Vallum 6 guide
-│   └── windows.md                     # Windows trace cleanup, MSIX SID & Defender carve-out guide
+│   └── windows.md                     # Windows trace cleanup, Defender + WFP lock, NRPT DNS, watchdog, verification
 └── scripts/
     ├── macos_audit_claude.py          # Read-only macOS trace & browser auditor
     ├── macos_verify_firewall.py       # 3-way live macOS firewall verifier
-    └── windows_setup_firewall.ps1     # Windows Defender Firewall carve-out + verifier script
+    ├── windows_setup_firewall.ps1     # Windows one-shot setup: firewall + managed-settings merge + 3-way probe
+    ├── windows_apply_firewall.ps1     # Windows Defender carve-out + persistent WFP sublayer (atomic, state file)
+    ├── windows_verify_isolation.ps1   # Windows read-only invariant verifier with baseline fingerprint
+    └── windows_watchdog.ps1           # Windows SYSTEM watchdog for newly updated, unbound Claude binaries
 ```
 
 ### Key Technical Highlights
@@ -62,7 +65,8 @@ skills/claude-device-isolation/
 - **macOS (LuLu Free or Vallum 6)**:
   - **LuLu 4.x (Free)**: Uses Directory Rules (`/*`) with `allowDNS=false` & `allowLocalHost=false` (blocking even `127.0.0.1:7897`), and documents the Chrome vs Chrome Beta Helper signing-ID collision (`com.google.Chrome.helper` / `EQHXZ8M8AV`) with two clean fixes (use Brave/Edge or Directory Rules for both).
   - **Vallum 6 (Paid)**: Places `Quick` Allow/Block rules **above** Vallum's default global `UDP 53/5353` rule so direct DNS/mDNS is blocked too; surgical Safari `Cookies.binarycookies` cleanup preserves non-Claude cookies and recomputes Apple's 32-bit checksum.
-- **Windows (Windows Defender Firewall)**: Because `Block` always overrides `Allow` in WFP, uses **3 carve-out `Block` rules** in a fixed rule group (`ClaudeIsolation`) with staging + rollback, excluding only `TCP 127.0.0.1:<ProxyPort>` (blocking even fallback to `127.0.0.1:7897`). Locks Chrome Beta, MSIX Claude Desktop by **Package SID** (`DeriveAppContainerSidFromAppContainerName`), and standalone native `claude.exe` CLI, and merges proxy settings into the official Windows policy path `C:\Program Files\ClaudeCode\managed-settings.json`.
+- **Windows (Windows Defender Firewall + persistent WFP sublayer)**: Because `Block` always overrides `Allow` in WFP, uses **3 carve-out `Block` rules** in a fixed rule group (`ClaudeIsolation`) with staging + rollback, excluding only `TCP 127.0.0.1:<ProxyPort>`. Defender's own sublayer permits loopback at max weight, so a **dedicated persistent WFP sublayer** (4 filters per binary) is what actually blocks fallback to `127.0.0.1:7897`, loopback UDP and IPv6. Locks Chrome Beta, **every** Squirrel Claude Desktop binary (including the real `app-<version>\claude.exe`), MSIX Claude Desktop by **Package SID** (`DeriveAppContainerSidFromAppContainerName`), the native `claude.exe` CLI, Desktop-bundled Claude Code and IDE-extension `claude.exe`, and merges proxy settings (case-sensitively, no BOM) into the official Windows policy path `C:\Program Files\ClaudeCode\managed-settings.json`.
+- **Windows DNS & auto-update gaps closed**: per-app rules cannot stop DNS (it is sent by `svchost`), so Claude namespaces go via **NRPT → Clash fake-ip DNS** — any process that bypasses the proxy gets an unroutable IP for Anthropic names. A **SYSTEM watchdog** kills newly updated, not-yet-bound Claude binaries and re-binds the firewall, backed by `PROCESS-PATH-REGEX` fallback rules and the Clash Verge system-proxy guard. A read-only **invariant verifier** with a listener/group **baseline fingerprint** is meant to run before and after every change, including changes made by AI agents.
 - **Control-Verified Acceptance (`PASS` / `FAIL` / `UNVERIFIED`)**: Runs unblocked `curl` reachability controls before asserting firewall blocks, decouples read-only audits (`FOUND` / `CLEAN` / `UNVERIFIED`) from destructive account-switch wipes, and documents explicit Desktop/CLI/MCP/IDE boundaries (including Anthropic's official `processWrapper` hook).
 
 ---
@@ -110,11 +114,14 @@ skills/claude-device-isolation/
 ├── references/
 │   ├── proxy.md                       # 代理软件规则完整模板（Clash Verge Rev Merge.yaml + Script.js / Mihomo / Sing-box）
 │   ├── macos.md                       # macOS 深度清痕、启动器、LuLu（免费）与 Vallum 6 详细指南
-│   └── windows.md                     # Windows 深度清痕、MSIX SID 与 Defender 挖空规则指南
+│   └── windows.md                     # Windows 深度清痕、Defender + WFP 锁定、NRPT 防 DNS 泄漏、看门狗与验收指南
 └── scripts/
     ├── macos_audit_claude.py          # macOS 只读残留与浏览器审计脚本
     ├── macos_verify_firewall.py       # macOS 三路实时防火墙验收脚本
-    └── windows_setup_firewall.ps1     # Windows Defender 挖空规则部署 + 三路验收脚本
+    ├── windows_setup_firewall.ps1     # Windows 一键部署：防火墙 + managed-settings 合并 + 三路验收
+    ├── windows_apply_firewall.ps1     # Windows Defender 挖空规则 + 持久化 WFP 子层（原子替换、状态文件）
+    ├── windows_verify_isolation.ps1   # Windows 只读不变量验收（含基线指纹）
+    └── windows_watchdog.ps1           # Windows SYSTEM 看门狗：拦截自动更新后未绑定的新版 Claude
 ```
 
 ### 核心技术亮点（避坑总结）
@@ -125,7 +132,8 @@ skills/claude-device-isolation/
 - **macOS（LuLu 免费版 / Vallum 6 任选）**：
   - **LuLu 4.x（免费开源）**：关闭 `Allow DNS Traffic` 和 `Allow Localhost`（连 `127.0.0.1:7897` 都能一起拦截），使用目录规则（`/*`）覆盖自动更新与子进程；并重点说明了 Chrome 与 Chrome Beta 的 Helper 共享签名 ID（`com.google.Chrome.helper` / `EQHXZ8M8AV`）的撞车坑及两种解法（改用 Brave/Edge，或把两个浏览器都改成目录规则）。
   - **Vallum 6（付费）**：4 条 `Quick` 放行/拦截规则必须**置顶在 Vallum 默认全局放行 `UDP 53/5353` 规则之前**；Safari 清理支持解析二进制 `Cookies.binarycookies` 仅剔除 Claude/Anthropic 域并重算 Apple 官方校验和。
-- **Windows（Windows Defender 防火墙）**：由于 WFP 中 `Block` 永远优先于 `Allow`，采用固定规则组（`ClaudeIsolation`）+ 预检暂存与失败回滚机制部署 **3 条挖空 `Block` 规则**仅留出 `TCP 127.0.0.1:<端口>`（连误连 `127.0.0.1:7897` 都能内核级拦死）；覆盖 Chrome Beta、MSIX 版 Claude Desktop（按 `DeriveAppContainerSidFromAppContainerName` 转 **Package SID** 绑定，更新不失效）与独立原生 `claude.exe` CLI，并将代理配置备份合并写入官方 Windows 路径 `C:\Program Files\ClaudeCode\managed-settings.json`。
+- **Windows（Windows Defender 防火墙 + 持久化 WFP 子层）**：由于 WFP 中 `Block` 永远优先于 `Allow`，采用固定规则组（`ClaudeIsolation`）+ 预检暂存与失败回滚机制部署 **3 条挖空 `Block` 规则**仅留出 `TCP 127.0.0.1:<端口>`。Defender 自身子层以最高权重放行环回流量，因此真正拦住误连 `127.0.0.1:7897`、环回 UDP 与 IPv6 的是**自建持久化 WFP 子层**（每个程序 4 条过滤器）。覆盖 Chrome Beta、Squirrel 版 Claude Desktop 的**全部**程序（包括真正联网的 `app-<版本>\claude.exe`）、MSIX 版 Claude Desktop（按 `DeriveAppContainerSidFromAppContainerName` 转 **Package SID** 绑定，更新不失效）、原生 `claude.exe` CLI、桌面端自带的 Claude Code 与 IDE 扩展内置 `claude.exe`，并将代理配置（区分大小写、无 BOM）备份合并写入官方 Windows 路径 `C:\Program Files\ClaudeCode\managed-settings.json`。
+- **Windows 堵住 DNS 与自动更新空窗**：按程序的防火墙规则拦不住由 `svchost` 代发的 DNS 查询，因此把 Claude 域名通过 **NRPT 交给 Clash fake-ip DNS**，任何绕过代理的进程解析 Anthropic 域名只能拿到不可路由的假 IP；**SYSTEM 看门狗**结束自动更新后尚未绑定的新版 Claude 并重绑防火墙，配合 `PROCESS-PATH-REGEX` 兜底规则与 Clash Verge 系统代理守卫；**只读不变量验收脚本**带监听/策略组**基线指纹**，任何改动（包括 AI 代理做的改动）前后都要跑。
 - **带对照组的可信验收（`PASS` / `FAIL` / `UNVERIFIED`）**：先跑未拦截 `curl` 对照组确认目标本身可达，再判定浏览器拦截生效，杜绝把普通超时/断网误判为防火墙拦截；将只读审计（明确区分未发现与未检查）与破坏性清痕解耦，并明确标注 Desktop / CLI / MCP 子进程 / IDE 宿主边界与官方 `processWrapper` 用途。
 
 ---
