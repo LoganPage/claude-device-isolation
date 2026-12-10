@@ -122,7 +122,7 @@ If the banned account was used inside IDE extensions, sign out and clear extensi
 | :--- | :--- | :--- |
 | **Cost & Install** | Free (`brew install --cask lulu`) | $15 single license (`vallumfirewall.com`) |
 | **Blocks direct public IP / DNS / QUIC** | Yes (`allowDNS = false`) | Yes (place rules above `53/5353`) |
-| **Blocks wrong loopback port (e.g. `7897`)** | **Yes** (when `allowLocalHost = false`) | No (`rule_allowLoopback` permits `127.0.0.1`) |
+| **Blocks wrong loopback port (e.g. `7897`)** | **Yes** (when `allowLocalHost = false`) | **Yes** for apps with `Pass 127.0.0.1:17990 (Quick)` + `Block All (Quick)` (child binaries spawned outside sandbox need `allowUnsandboxedCommands: false`) |
 | **Chrome vs Chrome Beta collision** | **Watch out!** Both helpers share `com.google.Chrome.helper` (`EQHXZ8M8AV`) — use **Brave/Edge** or Directory Rules for both | No collision (matches by `.app` bundle path) |
 | **Rule Portability** | Manual GUI or `/Library/Objective-See/LuLu/rules.plist` | Native `Import/Export` in registered version |
 
@@ -156,13 +156,63 @@ If the banned account was used inside IDE extensions, sign out and clear extensi
 
 ### Option B: Vallum 6 (Paid, $15)
 
-- **Critical Ordering Pitfall**: Vallum's default outbound rule `[2]` is `ALLOW (Quick) path=/ proto=udp ports=['53:53', '5353:5353']`. Place the `Quick` rules for `/Applications/Google Chrome Beta.app`, `/Applications/Claude.app`, and any standalone native `claude` CLI binary **at the top of outbound rules (above the `53/5353` rule)** so direct DNS and mDNS are also blocked.
-- **SIP Reload Pitfall**: `it.murus.Vallum.AFW` is a SIP-protected System Extension and cannot be restarted via `sudo kill`. Editing `/Library/Application Support/Vallum/Vallum 6/vallum.conf` directly on disk will NOT take effect until imported through **Vallum Configurator → `Import/Export` → `Import...`** (requires registered Vallum license), or toggling the Network Filter / rebooting.
-- **Loopback Note**: Vallum 6's `rule_allowLoopback` permits `127.0.0.1` loopback traffic (so it blocks 100% of public internet connections, while the dedicated launchers enforce `127.0.0.1:<PORT>` rather than general proxy port `7897`).
+1. **Mandatory Preferences Hardening (Do First — Prevents Silent Auto-Allow)**:
+   - By default, Vallum 6's notification timeout **passes the connection and writes a permanent rule**, turning `Ask` into silent `Pass`!
+   - Open **Vallum Configurator → Preferences**:
+     - **Alerts**: `Notifications expire after` = **`30 seconds`**, `When expired connection is` = **`blocked`**, `When expired generate a` = **`temporary rule that expires after 2 minutes`** (never `persistent rule marked as 'unconfirmed'`).
+     - **General**: Check **all** boxes under `Require authentication to:` (`Edit firewall configuration`, `Enable/Disable network filter`, `Quit Vallum`).
+2. **Critical Ordering & Team ID Rules (`Q6L2SF6YDW`)**:
+   - Vallum's default outbound rules include `Ask`, `Pass DHCP`, and `Pass DNS and mDNS connections` (`UDP 53/5353`). All Claude/Browser rules **must be `Quick` and placed above `Ask` and `Pass DNS and mDNS connections`**.
+   - Keep rules **0–3** as per-app rules for `/Applications/Google Chrome Beta.app` (`Pass 127.0.0.1:17990 TCP` + `Block All`) and `/Applications/Claude.app` (`Pass 127.0.0.1:17990 TCP` + `Block All`).
+   - Right below rule **3** (and above `Ask` / DNS), add **Developer Team Identifier = `Q6L2SF6YDW`** rules (`Quick` checked, `Extra Parameters → Comment` tagged for monitoring) so auto-updating embedded Claude Code binaries (`claude-code/<ver>/...`, `claude-code-fixed/...`) stay locked across updates:
+     - `CG-T1 Anthropic→17990`: `Pass`, `Quick`, `tcp`, `IPv4`, `127.0.0.1`, port `17990`
+     - `CG-T2 Anthropic→loopback4 eph`: `Pass`, `Quick`, `tcp`, `IPv4`, `127.0.0.1`, ports **`49152:65535`** *(note: Vallum's `Target Ports` token field requires a **colon `:`**, not a hyphen `-`, then press Return to confirm `RULE PREVIEW` shows `ports 49152:65535`)*
+     - `CG-T3 Anthropic→loopback6 eph`: `Pass`, `Quick`, `tcp`, `IPv6`, `::1`, ports **`49152:65535`** *(needed so Claude Code's internal Seatbelt sandbox proxy works)*
+     - *(Optional)* `CG-T4`: local LAN allow if needed
+     - `CG-T5 Anthropic block rest`: `Block`, `Quick`, `Any` protocol, `Any` version, `Any` target/port
+3. **CRITICAL Subprocess Boundary & `managed-settings.json` Sandbox Lock**:
+   - Live verification proved that Vallum Team ID rules (`Q6L2SF6YDW`) lock the `claude` process itself (blocking `127.0.0.1:7897`, direct public IPs, and UDP 53), **but do NOT cover external child processes spawned outside Claude Code's sandbox** (e.g., `/usr/bin/curl -x http://127.0.0.1:7897` executed with `dangerouslyDisableSandbox: true` succeeded with HTTP `200`).
+   - **Mandatory fix**: Add `"sandbox": {"enabled": true, "allowUnsandboxedCommands": false}` into `/Library/Application Support/ClaudeCode/managed-settings.json` (`root:admin 0644`, atomic replace). After restarting Claude Desktop, even `dangerouslyDisableSandbox: true` requests are forced inside Seatbelt (0ms `exit=7` / `PermissionError` against `7897` and `1.1.1.1:443`) and can only traverse `claude`'s internal sandbox proxy (which is locked to `17990`).
+   - **Remaining boundary**: MCP servers and hooks run outside the Bash sandbox and still rely on proxy env vars.
+4. **Never Script-Edit `vallum.conf` Directly**:
+   - `/Library/Application Support/Vallum/Vallum 6/vallum.conf` is a nested `NSKeyedArchiver` binary owned by `root:admin`, and `it.murus.Vallum.AFW` is a SIP-protected System Extension. Always edit rules in **Vallum Configurator GUI** (you may read/audit `vallum.conf` offline with `plistlib`).
+5. **`NEFilterDataProvider` `nc -z` Verification Pitfall**:
+   - Zero-I/O `nc -z` can falsely print `succeeded! exit=0` on macOS Network Extension content filters even when Vallum drops the flow (`connect()` completes before payload drop). Always test real blocking with a TLS/data-sending neutral probe such as `/usr/bin/curl --noproxy '*' -m 40 -sS -o /dev/null -w '%{http_code}\n' https://example.com; echo "exit=$?"` (expect `SSL_ERROR_SYSCALL` / `000` / non-zero exit).
+
+## Phase 4: System DNS Hardening (`/etc/resolver/`), Egress Pinning & 30s Background Monitor
+
+### 1. System DNS (`/etc/resolver/`) — Eliminate Plaintext ISP DNS Leaks
+Even when apps use `--proxy-server=http://127.0.0.1:17990`, any local process resolving a Claude domain via macOS's default resolver (e.g., `114.114.114.114`) leaks plaintext DNS queries and receives real public IPs.
+- Create `/etc/resolver/<domain>` (`root:wheel 0644`) for all **17 Claude/Anthropic domains** (matching `proxy.md`) with:
+  ```text
+  nameserver 127.0.0.1
+  port 1055
+  timeout 2
+  ```
+- Flush cache (`dscacheutil -flushcache && sudo killall -HUP mDNSResponder`).
+- Verify with `scutil --dns` (shows `127.0.0.1` port `1055`) and `dscacheutil -q host -a name claude.ai` (must return `198.18.x.x` fake-ip, never a real public IP).
+
+### 2. Egress Pinning (`egress-pin.json`), Launcher Preflight & 30s Auto-Kill-Switch Monitor
+A simple `nc -z 127.0.0.1 17990` check in launchers cannot detect node switches, port hijacking, or silent drift. Harden launchers and runtime with:
+1. **Root-Owned Pin File** (`/Library/Application Support/ClaudeGuard/egress-pin.json`, `root:wheel 0644`, generated interactively via `sudo` after verifying `https://www.cloudflare.com/cdn-cgi/trace` through `127.0.0.1:17990`):
+   ```json
+   {
+     "node": "<exact locked Clash node name>",
+     "country": "SG",
+     "ip_sha256": "<sha256 of locked exit IP>",
+     "managed_settings_sha256": "<sha256 of managed-settings.json>",
+     "created": "<ISO-8601 UTC>"
+   }
+   ```
+2. **Shared Checker (`~/Library/Application Support/ClaudeEgressMonitor/preflight.py`, CLT `python3 -I -B`, stdlib-only)**:
+   - `--mode launcher --app claude|browser` (invoked by both launchers after `nc -z` and before `open`/`nohup`): verifies `egress-pin.json` ownership/permissions (`uid 0`, not symlink, not group/world-writable), `127.0.0.1:17990` listener is `root`-owned `verge-mihomo`, zero non-loopback TCP connections from Claude/Chrome Beta trees, Clash `mode == "rule"` & locked node selected (blocks launch if `REJECT`), all 17 `/etc/resolver/*` files intact, `managed-settings.json` SHA-256 matches, `it.murus.Vallum.AFW` running & `CG-T1`/`CG-T5` above DNS rule, any already-running Claude/Chrome Beta instance carries `--proxy-server=http://127.0.0.1:17990`, and live `cdn-cgi/trace` via `17990` matches pinned country & `ip_sha256`.
+   - `--mode monitor` (invoked every 30s by `~/Library/LaunchAgents/local.claude-egress-monitor.plist`, **zero external network requests**): runs all local checks plus `verge.yaml` (`enable_proxy_guard: true`, clean `system_proxy_bypass`), `scutil --proxy` (warns after 2 consecutive failures), and loopback ephemeral port (`49152-65535`) rogue HTTP `CONNECT` listener detection. On any **Critical** failure (listener hijack, non-loopback Claude connection, node drift away from pin, Vallum daemon down), automatically calls Clash unix socket `PUT /proxies/<GROUP> {"name":"REJECT"}` and posts a macOS notification.
 
 ### Verification (Both LuLu & Vallum 6)
 - Run [../scripts/macos_verify_firewall.py](../scripts/macos_verify_firewall.py) (pass `--expect-country SG`, `--browser-bin` if using Brave/Edge, and `--expect-loopback-block` when using LuLu with `allowLocalHost=false`). It runs unblocked `curl` reachability controls first so firewall blocks are never confused with generic network failures, and reports `PASS` / `FAIL` / `UNVERIFIED`.
+- **Never send direct/non-17990 test traffic to Anthropic/Claude domains**: use neutral targets (`https://example.com`, `1.1.1.1`) for block tests, and verify Clash domain/IP-CIDR `REJECT` coverage statically via the local unix-socket `/rules` API.
 - **Interactive Desktop & CLI checks (mandatory)**:
   - Run `claude` → `/status` to verify `/Library/Application Support/ClaudeCode/managed-settings.json` and proxy settings are active.
-  - Test Claude Desktop and Claude Code CLI with `127.0.0.1:<PORT>` UP (works) and temporarily DOWN / switched to `REJECT` (fails closed without direct fallback).
-  - Note: `lsof` only captures active TCP sockets at the sampling instant; use firewall flow monitors (Vallum Flows Monitor / LuLu Monitor) to inspect DNS, UDP, and short-lived connections.
+  - Test Claude Code sandbox enforcement (`dangerouslyDisableSandbox: true` against `https://example.com`, `127.0.0.1:7897`, `1.1.1.1:443` must fail immediately) alongside an unblocked Terminal control (`curl --noproxy '*' https://example.com` → `200`).
+  - Test Claude Desktop and Claude Code CLI with `127.0.0.1:<PORT>` UP (works) and temporarily switched to `REJECT` (fails closed without direct fallback).
+  - Verify `~/Library/Logs/ClaudeEgressMonitor.log` emits `OK` every 30s, and inspect live connections (`netstat -anv -p tcp` / `lsof`) while remembering that TCP snapshots are point-in-time only (use Vallum Flows Monitor / LuLu Monitor for DNS, UDP, and short-lived flows).
