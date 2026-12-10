@@ -42,8 +42,15 @@ rm -rf ~/.local/bin/claude /Applications/Claude.app
    *(Also run `security dump-keychain ~/Library/Keychains/login.keychain-db | grep -iE 'claude|anthropic'` to catch any hashed variants like `Claude Code-credentials-<hash>` created by custom `CLAUDE_CONFIG_DIR`.)*
 2. **Manual Blind Spot (Required)**: macOS **Passwords app / iCloud Keychain** (Data Protection Keychain) cannot be read or deleted by `security`. Instruct the user to search `claude` and `anthropic` in **Passwords** and **Keychain Access → Local Items / iCloud** and remove any saved passwords, passkeys, or Sign in with Apple entries.
 
-### Step 4: Wipe Official App Data, CLI State & Deep System Caches
+### Step 4: Back Up Personal Configs, Then Wipe Official App Data, CLI State, Env Vars & Deep Caches
+Before deleting `~/.claude`, back up any user-authored `CLAUDE.md`, custom `skills/`, or MCP definitions to a safe backup folder outside `~/.claude` (never touch project source repositories):
 ```bash
+# Optional: preserve user-authored prompts/skills (inspect before restoring into a new account so no old tokens/IDs carry over)
+mkdir -p ~/Desktop/claude-config-backup
+for item in CLAUDE.md skills agents commands; do
+  [[ -e "$HOME/.claude/$item" ]] && cp -R "$HOME/.claude/$item" ~/Desktop/claude-config-backup/
+done
+
 # Official Claude Desktop (Account/Org UUIDs, cowork-file-preview Trust Tokens/LocalStorage, plan history, git-shadow)
 rm -rf ~/Library/Application\ Support/Claude
 rm -rf ~/Library/Caches/com.anthropic.claudefordesktop*
@@ -52,10 +59,13 @@ rm -f  ~/Library/Preferences/com.anthropic.claudefordesktop*.plist
 rm -rf ~/Library/Saved\ Application\ State/com.anthropic.claudefordesktop*.savedState
 rm -rf ~/Library/Logs/Claude
 
-# Official Claude Code CLI (userID, telemetry/statsig IDs, projects, sessions)
-rm -rf ~/.claude ~/.claude.json ~/.claude.json.backup
+# Official Claude Code CLI (userID, telemetry/statsig IDs, projects, sessions, XDG dir)
+rm -rf ~/.claude ~/.claude.json ~/.claude.json.backup ~/.config/claude-code
 rm -rf ~/.local/share/claude ~/.local/state/claude ~/.cache/claude
 rm -rf ~/Library/Caches/claude-cli-nodejs
+
+# Check shell profiles for residual ANTHROPIC_* / CLAUDE_* variables (remove stale keys/tokens manually)
+grep -rnE '^\s*(export\s+)?(ANTHROPIC_|CLAUDE_)' ~/.zshrc ~/.zprofile ~/.zshenv ~/.bash_profile ~/.bashrc 2>/dev/null || true
 
 # Deep macOS caches & crash/recent traces (almost always missed)
 DARWIN_C=$(getconf DARWIN_USER_CACHE_DIR)
@@ -83,7 +93,7 @@ killall cfprefsd 2>/dev/null || true
    - Walk `~/Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData` and delete any hash directory whose `origin` file contains `claude.ai` or `anthropic.com`.
    - Delete matching `claude.ai`/`anthropic.com` rows from `~/Library/Safari/History.db` (`history_visits` + `history_items` + `history_tombstones`), then `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`.
 3. **Google Chrome / Edge / Brave** (must be fully quit first!):
-   - Delete matching `claude`/`anthropic` rows from `Cookies` / `Network/Cookies`, `Reporting and NEL`, `History`, `Network Action Predictor`, `Shortcuts`, and prune `claude.ai` / `claude.com` / `anthropic.com` keys from `Preferences` JSON; remove any installed Claude extension (`fcoeoabgfenejglbffodgkkbkcdhcgfn`).
+   - Delete matching `claude`/`anthropic` rows (and `stripe.com` rows if web Stripe checkout was previously used on the banned account) from `Cookies` / `Network/Cookies`, `Reporting and NEL`, `History`, `Network Action Predictor`, `Shortcuts`, and prune `claude.ai` / `claude.com` / `anthropic.com` keys from `Preferences` JSON; remove any installed Claude extension (`fcoeoabgfenejglbffodgkkbkcdhcgfn`). *(Similarly include `stripe.com` when cleaning Safari `Cookies.binarycookies` / `WebsiteData` or Firefox if web checkout was used.)*
    - Note on `Local Storage/leveldb`: byte hits in `.ldb` files may be already-deleted tombstones (`type=0x00` in the 8-byte internal key trailer) waiting for compaction; verify before modifying LevelDB.
 4. **Firefox**: clean matching rows from `cookies.sqlite`, `places.sqlite`, and delete `storage/default/*claude*` / `*anthropic*`.
 
@@ -191,6 +201,7 @@ Even when apps use `--proxy-server=http://127.0.0.1:17990`, any local process re
   ```
 - Flush cache (`dscacheutil -flushcache && sudo killall -HUP mDNSResponder`).
 - Verify with `scutil --dns` (shows `127.0.0.1` port `1055`) and `dscacheutil -q host -a name claude.ai` (must return `198.18.x.x` fake-ip, never a real public IP).
+- **IPv6 check (recommended on networks with public IPv6)**: Keep `dns.ipv6: false` in Clash profile Merge, and check `networksetup -getinfo Wi-Fi | grep -i ipv6`. Although Vallum/LuLu already block non-loopback IPv6 for Claude apps, switching to link-local IPv6 (`sudo networksetup -setv6linklocal Wi-Fi`; revert with `-setv6automatic`) prevents accidental IPv6 bypass when moving onto ISPs/hotspots that hand out routable IPv6.
 
 ### 2. Egress Pinning (`egress-pin.json`), Launcher Preflight & 30s Auto-Kill-Switch Monitor
 A simple `nc -z 127.0.0.1 17990` check in launchers cannot detect node switches, port hijacking, or silent drift. Harden launchers and runtime with:

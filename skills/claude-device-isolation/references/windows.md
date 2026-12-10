@@ -26,25 +26,38 @@ cmdkey /list | Select-String -Pattern "claude|anthropic" -Context 0,1
 # cmdkey /delete:<TargetName>
 ```
 
-### Step 4: Wipe Official App Data, CLI State & Temp Files
+### Step 4: Back Up Personal Configs, Then Wipe Official App Data, CLI State, Env Vars & Temp Files
+Before deleting `$env:USERPROFILE\.claude`, back up any user-authored `CLAUDE.md`, custom `skills/`, or MCP definitions outside `.claude` (inspect before restoring so no old tokens/UUIDs carry over; never touch project repositories):
 ```powershell
+$bk = "$env:USERPROFILE\Desktop\claude-config-backup"
+New-Item -ItemType Directory -Force -Path $bk | Out-Null
+foreach ($item in @("CLAUDE.md", "skills", "agents", "commands")) {
+  $src = Join-Path "$env:USERPROFILE\.claude" $item
+  if (Test-Path $src) { Copy-Item -Recurse -Force $src $bk }
+}
+
 @(
   "$env:APPDATA\Claude",
   "$env:LOCALAPPDATA\AnthropicClaude",
   "$env:LOCALAPPDATA\Claude",
+  "$env:LOCALAPPDATA\Claude-updater",
   "$env:USERPROFILE\.claude",
   "$env:USERPROFILE\.claude.json",
-  "$env:USERPROFILE\.claude.json.backup"
+  "$env:USERPROFILE\.claude.json.backup",
+  "$env:USERPROFILE\.config\claude-code"
 ) | ForEach-Object { if (Test-Path $_) { Remove-Item -Recurse -Force $_ } }
 
 Get-ChildItem "$env:LOCALAPPDATA\Packages\Claude_*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 Get-ChildItem "$env:TEMP\claude*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+
+# Audit residual User/Machine/Process env vars (remove stale keys/tokens, keep intentional managed proxy settings)
+Get-ChildItem Env: | Where-Object Name -match '^(ANTHROPIC|CLAUDE)_'
 ```
 
 ### Step 5: Reset Dedicated Browser Profile & Clean Regular Browsers
 1. **Dedicated Claude Browser Profile**: Nuke `%LOCALAPPDATA%\ClaudeBrowserProfile` (and any legacy custom browser profile) completely, then recreate with clean pre-seeded `Preferences`.
 2. **Regular Browsers (Chrome / Edge / Firefox)** (fully quit first, preserves other sites):
-   - Clear ONLY `claude.ai`, `claude.com`, `anthropic.com` Cookies, `Local Storage`, `IndexedDB`, `Service Workers`, `Reporting and NEL`, `Preferences` site settings, and `History` (or use browser Site Data UI: `chrome://settings/content/all?searchSubpage=claude`, `chrome://settings/content/all?searchSubpage=anthropic`, `edge://settings/siteData`), and remove any old Claude extension (`fcoeoabgfenejglbffodgkkbkcdhcgfn`).
+   - Clear ONLY `claude.ai`, `claude.com`, `anthropic.com` (and `stripe.com` if web Stripe checkout was previously used on the banned account) Cookies, `Local Storage`, `IndexedDB`, `Service Workers`, `Reporting and NEL`, `Preferences` site settings, and `History` (or use browser Site Data UI: `chrome://settings/content/all?searchSubpage=claude`, `chrome://settings/content/all?searchSubpage=anthropic`, `chrome://settings/content/all?searchSubpage=stripe`, `edge://settings/siteData`), and remove any old Claude extension (`fcoeoabgfenejglbffodgkkbkcdhcgfn`).
 
 ### Step 6: Check IDE Extensions & Post-Wipe Gate
 - Check VS Code / Cursor / Windsurf (`%USERPROFILE%\.vscode\extensions`, `%APPDATA%\Code\User\globalStorage`) and JetBrains IDEs for old Claude extension tokens.

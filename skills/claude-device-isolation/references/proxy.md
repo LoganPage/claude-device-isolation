@@ -156,6 +156,7 @@ function main(config, profileName) {
      (curl.exe -sS --max-time 10 -x http://127.0.0.1:17990 https://www.cloudflare.com/cdn-cgi/trace) -match '^(ip|loc)='
      ```
    - *(Also confirm `enable_proxy_guard: true` in `verge.yaml` and that `system_proxy_bypass` contains no Claude/Anthropic domains.)*
+   - *(New account exit IP quality pre-check)* Inspect the exit node's ASN and ISP (`curl -sS --max-time 10 -x http://127.0.0.1:17990 https://ipinfo.io/json`) and check its residential/ISP classification and Fraud Score (e.g., Scamalytics / Ping0) before binding or logging into a new account; avoid shared datacenter/hosting VPN IPs.
 
 ---
 
@@ -173,6 +174,7 @@ tun:
     - ::1/128
 
 dns:
+  ipv6: false
   fake-ip-filter:
     - "localhost"
     - "127.*.*.*"
