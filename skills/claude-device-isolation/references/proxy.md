@@ -4,10 +4,10 @@ This guide configures a **dedicated local HTTP proxy port (`127.0.0.1:17990`)** 
 
 ## Why Listener-Level Binding Beats Domain Rules Alone
 
-- **Zero missed domains**: Mihomo's `listeners[].proxy` bypasses the global `rules:` table, so **100% of traffic** sent to `127.0.0.1:17990` (including `claude.ai`, `anthropic.com`, OAuth, CDNs, MCP endpoints, and any future Anthropic domains) exits through your chosen node.
-- **Zero interference with daily browsing**: Switching your regular proxy group (e.g., on port `7897`) to another country never affects Claude apps locked to `17990`.
+- **Dedicated routing.** In this template `listeners[].proxy` directs requests reaching the listener to its approved group. A successful probe on that listener says nothing about a child process that uses another route.
+- **Separate selectors.** Keep the dedicated group independent of the daily proxy group. Verify both selections after each reload.
 - **Instant GUI failover & kill-switch**: Because `17990` binds to a `select` group (rather than a single hardcoded node), you can switch to a backup approved node or click `REJECT` directly in the Clash Verge UI without touching launchers or firewall rules.
-- **Accidental leak guard on default port (`7897`)**: Optional `DOMAIN-SUFFIX -> REJECT` rules in `Script.js` block Claude domains on the regular proxy port so everyday browsers cannot accidentally open Claude on the wrong IP.
+- **Shared-port protection.** The Windows process rules below apply to the shared rule table. Dedicated clients must use their own listener. Preserve any existing listener-specific sub-rules and test their final routing independently.
 
 ---
 
@@ -23,6 +23,8 @@ This guide configures a **dedicated local HTTP proxy port (`127.0.0.1:17990`)** 
   - Global Script: `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles\Script.js`
 
 > **Important**: Always back up existing `Merge.yaml` and `Script.js` first, and **preserve** any existing custom rules (e.g., iCloud/Apple direct rules) when editing `Script.js`.
+
+For an existing deployment, save the active profile’s rule enhancement, merge and script files as well. Record the dedicated listener, its sub-rules, the selected group members and the order of unrelated rules locally. Apply only the guard changes you need. The following listener and group examples are for a new installation.
 
 ### Global Merge (`Merge.yaml`)
 
@@ -76,10 +78,10 @@ function main(config, profileName) {
     proxies: validNodes.length > 0 ? validNodes.concat(["REJECT"]) : ["REJECT"],
   });
 
-  // Recommended guard: block ALL 17 Claude/Anthropic domains + Anthropic IP CIDRs
+  // Protect the 17 listed domain suffixes and three published inbound networks.
   // on the default daily proxy port (e.g., 7897) and rewrite any upstream subscription
   // rules matching Claude/Anthropic domains or CIDRs to REJECT so secondary domains
-  // (claude.dev, anthropic.team, etc.) or IP rules never leak into another proxy group.
+  // (claude.dev, anthropic.team, etc.) use the same shared-port guard.
   // Dedicated listener 127.0.0.1:17990 bypasses `rules` and is NOT affected by this.
   const GUARDED_DOMAINS = [
     "anthropic.com",
@@ -100,9 +102,10 @@ function main(config, profileName) {
     "clau.de",
     "servd-anthropic-website.b-cdn.net",
   ];
-  const ANTHROPIC_CIDRS = ["160.79.104.0/23", "2607:6bc0::/48"];
+  const ANTHROPIC_CIDRS = ["160.79.104.0/23", "153.61.224.0/22", "2607:6bc0::/48"];
   const rejectRules = GUARDED_DOMAINS.map((d) => `DOMAIN-SUFFIX,${d},REJECT`).concat([
     "IP-CIDR,160.79.104.0/23,REJECT,no-resolve",
+    "IP-CIDR,153.61.224.0/22,REJECT,no-resolve",
     "IP-CIDR6,2607:6bc0::/48,REJECT,no-resolve",
   ]);
   const domainTypes = new Set([
@@ -118,44 +121,80 @@ function main(config, profileName) {
     if (parts.length < 3) return false;
     const type = parts[0].trim().toUpperCase();
     if (domainTypes.has(type)) return /anthropic|claude|clau\.de/i.test(parts[1]);
-    if (ipTypes.has(type)) return ANTHROPIC_CIDRS.includes(parts[1].trim());
+    if (ipTypes.has(type)) return ANTHROPIC_CIDRS.includes(parts[1].trim().toLowerCase());
     return false;
   };
   const rest = config.rules
-    .filter((r) => !rejectRules.includes(r))
     .map((r) => {
       if (!isClaudeRule(r)) return r;
       const parts = String(r).split(",");
+      if (ipTypes.has(parts[0].trim().toUpperCase())) {
+        return [parts[0].trim().toUpperCase(), parts[1].trim(), "REJECT", "no-resolve"].join(",");
+      }
       parts[2] = "REJECT";
       return parts.join(",");
-    });
+    })
+    .filter((r) => !rejectRules.includes(r));
   config.rules = rejectRules.concat(rest);
 
   return config;
 }
 ```
 
+### Shared-port rule order
+
+Use the **inbound** list in [Anthropic’s IP address documentation](https://platform.claude.com/docs/en/api/ip-addresses). Your computer initiates outbound connections to those destinations. The outbound list on that page describes connections that Anthropic initiates. Recheck the published ranges before deploying. `no-resolve` lets an IP rule inspect an address already available to Mihomo without forcing a DNS lookup. Keep the domain rules too.
+
+On Windows, put the following block **inside the last active profile script’s `main` function**, after any code that prepends other rules and immediately before `return config`. If the global script is the last writer, put it there. The block assumes the listed process rules have no extra match conditions. Review collisions and adapt names to the verified installation. The block only changes the shared `config.rules` array.
+
+```javascript
+const claudeProcessRejects = [
+  "PROCESS-NAME,Claude.exe,REJECT",
+  "PROCESS-NAME,claude-desktop.exe,REJECT",
+  "PROCESS-NAME,cowork-svc.exe,REJECT",
+  "PROCESS-NAME,chrome-native-host.exe,REJECT",
+  "PROCESS-NAME,claude-ssh-broker.exe,REJECT",
+  "PROCESS-NAME,claude-ssh-proxy.exe,REJECT",
+  "PROCESS-NAME,claude.exe,REJECT",
+  "PROCESS-PATH-REGEX,(?i)\\\\AnthropicClaude\\\\,REJECT",
+  "PROCESS-PATH-REGEX,(?i)\\\\Claude\\\\claude-code\\\\,REJECT",
+  "PROCESS-PATH-REGEX,(?i)\\\\anthropic\\.claude-code-,REJECT",
+];
+const claudeProcessKeys = new Set(
+  claudeProcessRejects.map(r => r.slice(0, r.lastIndexOf(",")))
+);
+config.rules = claudeProcessRejects.concat((config.rules || []).filter(rule => {
+  const [type, payload] = String(rule).split(",");
+  return !claudeProcessKeys.has(type + "," + payload);
+}));
+```
+
+A common failure occurs when a script moves rules to the top by matching their old group name. After their target changes to `REJECT` the match fails and later prepends displace them. Match the exact process type and payload instead. In an existing deployment that already has all ten rejects, moving those entries to the front is sufficient. Keep other process rules in their original order. Process names can be shared by unrelated apps, so check for collisions.
+
 ### Reload & Verify
 
 1. Reload profile in Clash Verge (re-activate profile; avoid clicking "Update Subscription" during verification so upstream changes don't confound tests).
-2. In Clash Verge **Proxies**, confirm `Claude-Dedicated` appears at the top and select your primary approved node.
+2. For a new installation select an approved exit. For an existing installation compare each selector with its pre-change value, including unrelated groups. Check the active mode and inspect the live rules after **all** enhancements have run. On Windows, confirm positions 1–10 contain the ten expected process rejects. For all platforms confirm the first applicable rule rejects each protected domain and network. Check the generated rules for `no-resolve` on every protected CIDR. Confirm the dedicated listener, its sub-rules and unrelated routing remain unchanged.
 3. Run **safe** live & static checks (**never** send a live HTTP request to `claude.ai` over `7897`—verify `7897` blocking statically via the local `/rules` API so a misconfiguration cannot leak):
    - **macOS / Linux shell**:
      ```bash
      # 1. Confirm 17990 is listening
      nc -z -w 1 127.0.0.1 17990 && echo "17990 LISTENING"
      # 2. Confirm 17990 exits via expected target region (neutral target)
-     curl -sS --max-time 10 -x http://127.0.0.1:17990 https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|loc)='
+      curl -q -fsS --max-time 10 --proxy http://127.0.0.1:17990 --noproxy "" https://www.cloudflare.com/cdn-cgi/trace | grep '^loc='
      # 3. Statically verify final composed rules via Mihomo unix socket (never rely on config files alone)
      SOCK="/var/run/clash-verge-service/users/$(id -u)/verge-mihomo.sock"
-     curl -sS --unix-socket "$SOCK" http://localhost/rules | python3 -c 'import json,sys; print([r for r in json.load(sys.stdin)["rules"] if "claude" in r.get("payload","").lower() or "anthropic" in r.get("payload","").lower()][:25])'
+      curl -q -fsS --unix-socket "$SOCK" http://localhost/rules | python3 -c 'import json,sys; rules=json.load(sys.stdin)["rules"]; nets={"160.79.104.0/23","153.61.224.0/22","2607:6bc0::/48"}; print([(i+1,r["payload"],r.get("proxy")=="REJECT") for i,r in enumerate(rules) if r.get("payload") in nets])'
      ```
    - **Windows PowerShell**:
      ```powershell
      Test-NetConnection -ComputerName 127.0.0.1 -Port 17990
-     (curl.exe -sS --max-time 10 -x http://127.0.0.1:17990 https://www.cloudflare.com/cdn-cgi/trace) -match '^(ip|loc)='
+      # PowerShell 7.3+ with standard native argument passing
+      (curl.exe -q -fsS --max-time 10 --proxy http://127.0.0.1:17990 --noproxy "" https://www.cloudflare.com/cdn-cgi/trace) -match '^loc='
+      # Discover the active local controller without displaying configuration or credentials.
+      [IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -match 'verge-mihomo' }
      ```
-   - *(Also confirm `enable_proxy_guard: true` in `verge.yaml` and that `system_proxy_bypass` contains no Claude/Anthropic domains.)*
+   - Query the active controller locally with a trusted client. In Windows service mode the production pipe may differ from a stale sidecar entry. Compare `/rules` and `/proxies` locally. Do not publish raw responses, node names, endpoints or authentication data. Mark any inaccessible check unverified. Also confirm the system proxy guard and bypass list.
    - *(New account exit IP quality pre-check)* Inspect the exit node's ASN and ISP (`curl -sS --max-time 10 -x http://127.0.0.1:17990 https://ipinfo.io/json`) and check its residential/ISP classification and Fraud Score (e.g., Scamalytics / Ping0) before binding or logging into a new account; avoid shared datacenter/hosting VPN IPs.
 
 ---

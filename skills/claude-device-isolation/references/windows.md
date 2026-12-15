@@ -67,16 +67,16 @@ Get-ChildItem Env: | Where-Object Name -match '^(ANTHROPIC|CLAUDE)_'
 
 - **Hard goal**: Anthropic must only ever see your **target-region exit IP**. Scope is every program and process **directly related to Claude**: Claude Desktop and its helper binaries, Claude Code (native CLI, Desktop-bundled builds, IDE-extension `claude.exe`) **including the child processes it spawns**, and the dedicated Claude browser (Chrome Beta).
 - For every such process, a connection to Anthropic may only end in one of two ways: **exit via `127.0.0.1:<PROXY_PORT>` in the target region**, or **be blocked**. Third-party sites (npm, GitHub, PyPI...) seeing another region or your real IP is out of scope.
-- Layers used on Windows (each one covers a gap the previous one leaves):
+- **Check the installed version first.** The scripts shipped here use four custom WFP filters per executable. Some installations add more filters, a different listener port or extra guards. Running the bundled installer on those machines can replace stronger rules. Preserve the installed deployment and verifier as a pair. The examples use `17990` for the dedicated listener and `7897` for the shared port. Substitute the actual values throughout.
 
 | Layer | Covers | Gap it leaves |
 |---|---|---|
 | Dedicated Mihomo listener `127.0.0.1:<PROXY_PORT>` → selector group (approved nodes + `REJECT`) | Everything Claude sends to that port, any domain | Only traffic that actually goes to that port |
 | Defender carve-out rules (per binary) | Public IPv4/IPv6, QUIC, WebRTC, direct UDP from Claude binaries | **Not** loopback (Defender permits loopback at max weight) and **not** DNS (sent by `svchost`) |
 | Custom persistent **WFP sublayer** (per binary) | Loopback TCP ≠ `<PROXY_PORT>` (e.g. daily `7897`), loopback UDP, all IPv6 | Binaries not yet bound (auto-updates) |
-| **Watchdog** (SYSTEM task) + Clash `PROCESS-PATH-REGEX` fallback + system-proxy guard | Newly updated / launcher-bypassing Claude binaries | Child processes (bash, node, git, curl, MCP) are never path-bound |
-| `REJECT` Claude domains on the shared rule port + **NRPT → Clash fake-ip DNS** | Child processes / any app: via system proxy → rejected; direct → fake IP, unreachable | Hard-coded Anthropic IPs or apps with their own DoH resolver (rare) |
-| `managed-settings.json` env | Claude Code + children honoring proxy env go to `<PROXY_PORT>` | Tools ignoring proxy env (covered by the row above) |
+| SYSTEM watchdog and shared-port process rejects | Can detect and stop an unbound Claude image and reject shared-proxy traffic | The first connection may precede detection |
+| Shared-port domain and IP rejects plus Windows NRPT | Known destinations on the shared proxy and matching Windows DNS queries | Direct connections to real addresses bypass this combination |
+| Managed proxy environment | Children that inherit and honor the proxy settings | Clients may use their own network stack |
 
 ## Phase 2: Dedicated Browser, Official Desktop & CLI Config
 
@@ -89,16 +89,16 @@ Get-ChildItem Env: | Where-Object Name -match '^(ANTHROPIC|CLAUDE)_'
      - `"net": {"network_prediction_options": 2}`
      - `"webrtc": {"ip_handling_policy": "disable_non_proxied_udp"}`
      - `"signin": {"allowed": false}`
-3. **Fail-Closed Launchers** (PowerShell + silent `.vbs` + shortcut). Store them in **`C:\Program Files\ClaudeIsolation\`** (admin-only writable) and point the `.vbs` at a fixed path (no `%LOCALAPPDATA%` expansion), because the Desktop launcher elevates `windows_apply_firewall.ps1` — anything elevated must not live in a user-writable folder.
+3. **Windows launchers.** Keep launchers, task actions and deployment scripts in an administrator-controlled directory such as `C:\Program Files\ClaudeIsolation\`. Use fixed executable paths. Verify the expected listener executable and its installation path before opening any protected application.
    1. **Port probe**: test TCP `127.0.0.1:<PROXY_PORT>` (`System.Net.Sockets.TcpClient`, 1000 ms); MessageBox + refuse to launch if down.
    2. **Exit-country check** (catches a group switched to `REJECT`, a dead node, or a listener that is up but routed wrong):
       ```powershell
-      $trace = & "$env:SystemRoot\System32\curl.exe" -sS --max-time 8 -x "http://127.0.0.1:$ProxyPort" https://www.cloudflare.com/cdn-cgi/trace 2>$null | Out-String
-      $m = [regex]::Match($trace, 'loc=([A-Z]{2})')
-      if (-not $m.Success -or $m.Groups[1].Value -ne $ExpectCountry) { <# MessageBox; exit 1 #> }
+      $trace = & "$env:SystemRoot\System32\curl.exe" -q -fsS --max-time 8 --proxy "http://127.0.0.1:$ProxyPort" --noproxy 'localhost,127.0.0.1' https://www.cloudflare.com/cdn-cgi/trace 2>$null | Out-String
+      $m = [regex]::Match($trace, '(?m)^loc=([A-Z]{2})\r?$')
+      if ($LASTEXITCODE -ne 0 -or !$m.Success -or $m.Groups[1].Value -ne $ExpectCountry) { throw 'Exit check failed' }
       ```
       Use the full `curl.exe` path (no PATH hijack) and never log/display the `ip=` line.
-   3. **Binding check (Desktop launcher)**: every current Desktop binary and every `%APPDATA%\Claude\claude-code\**\*.exe` must be in the `ClaudeIsolation` Defender group **and** in the state file written by `windows_apply_firewall.ps1` (`targets`, `port`). Otherwise run the Apply script elevated (`Start-Process -Verb RunAs -Wait`) and refuse to launch if it fails.
+   3. **Binding check for both launchers.** Refuse to start if the selected image, required helpers or current port are missing from protected state. Check the effective Defender filters and actual WFP conditions. After an authorized rebind, repeat these checks before starting the application.
    4. **Browser launch**:
       ```text
       --user-data-dir="%LOCALAPPDATA%\ClaudeBrowserProfile"
@@ -142,7 +142,7 @@ Get-ChildItem Env: | Where-Object Name -match '^(ANTHROPIC|CLAUDE)_'
 
 ## Phase 3: Windows Defender Firewall + Persistent WFP Sublayer
 
-Deploy with [../scripts/windows_apply_firewall.ps1](../scripts/windows_apply_firewall.ps1) (called by [../scripts/windows_setup_firewall.ps1](../scripts/windows_setup_firewall.ps1)). Copy it to `C:\Program Files\ClaudeIsolation\` and run it from there (it writes `ClaudeIsolation-state.json` next to itself).
+For an approved installation, copy [windows_apply_firewall.ps1](../scripts/windows_apply_firewall.ps1) to `C:\Program Files\ClaudeIsolation\`. The script writes `ClaudeIsolation-state.json` beside itself. Running it replaces filters under its provider. Back up the current policy and scripts before making changes.
 
 ### Critical Mechanism 1: `Block` Always Overrides `Allow`
 Windows Defender Firewall allows unmatched outbound traffic by default, and **any matching `Block` rule overrides any `Allow` rule**. Therefore use **3 carve-out `Block` rules** per binary, in the fixed group `ClaudeIsolation`:
@@ -165,24 +165,25 @@ Defender's own WFP sublayer (`FWPM_SUBLAYER_MPSSVC_WF`) carries a **maximum-weig
 - When enumerating your own filters for cleanup, `FWPM_FILTER_ENUM_TEMPLATE0.layerKey` **must** be a real layer. `Guid.Empty` makes `FwpmFilterCreateEnumHandle0` return `0x80320004` (`FWP_E_LAYER_NOT_FOUND`); code that silently `return`s on that error never deletes anything, and every re-run stacks another full copy of the filters. Enumerate `ALE_AUTH_CONNECT_V4` and `_V6` separately.
 - Collect filter IDs first, destroy the enum handle, then `FwpmFilterDeleteById0`; treat anything other than `0` / `0x80320003` (`FILTER_NOT_FOUND`) as fatal.
 - Check every `FwpmTransactionBegin0/Commit0` result. On removal accept only `0x80320007` (`SUBLAYER_NOT_FOUND`) / `0x80320005` (`PROVIDER_NOT_FOUND`); `0x8032000A` (`FWP_E_IN_USE`) means filters are still attached — never report "removed" in that case.
-- Do the delete-old + add-new for WFP inside **one transaction**, so a failure leaves the previous filters in place. Stage Defender rules under a unique batch name first and prune older batches only after WFP committed.
-- Expected steady state: WFP filter count = **4 × number of bound binaries**, no duplicates (checked by the verifier, `F04`).
+- Stage a new Defender batch and validate its stored filters before committing a WFP transaction. WFP transactions cover only WFP. Serialize deployments, retain the last protected set, and check that the new inventory includes every still-present protected path. Windows can mark identical staged rules as duplicates. Verify effective enforcement in `ActiveStore` before and after pruning. After commit, retain the new blocking rules even if state publication fails. Write state through a temporary file and atomic replacement. These are hardening requirements for custom deployers. The bundled script can remove a new batch on a late error.
+- Expect **four WFP filters per executable** with the bundled script. Check the action, persistence, layer, image identity, protocol, address, port and comparison operators for each filter. A matching count alone cannot prove coverage.
+- An optional stricter policy adds four IPv4 blocks per path. Compare the destination address below and above `127.0.0.1` and the IP protocol number below and above TCP (6). Together with the original four, these eight filters leave only TCP to the approved loopback endpoint. Validate alternate loopback addresses and local IPC. Update the installer, watchdog and verifier together before requiring eight filters.
 - Anything else you add to the same provider (e.g. per-user filters) is wiped by the next Apply run, which the watchdog triggers automatically. Either rebuild it inside the same Apply transaction or use a separate provider.
 
 ### Binaries That Must Be Bound
-- `C:\Program Files\Google\Chrome Beta\Application\chrome.exe`
-- **Every** `*.exe` under `%LOCALAPPDATA%\AnthropicClaude\` except `squirrel.exe`: the root stub, `Update.exe`, **`app-<version>\claude.exe` (the process that actually connects)**, and `app-<version>\resources\` helpers (`chrome-native-host.exe`, `claude-ssh-askpass/broker/proxy.exe`, `github-mcp-server.exe`, ...). Binding only the root stub leaves the real app unrestricted.
+- Inventory every executable under `C:\Program Files\Google\Chrome Beta\Application\`, including staged updates and versioned helpers. The bundled script selects the main `chrome.exe` by default.
+- Include the Squirrel root stub, `Update.exe`, the real `app-<version>\claude.exe`, `squirrel.exe` and resource helpers. The bundled discovery excludes `squirrel.exe`. Supply additional reviewed paths with `-ExtraExePaths` and preserve them on **every** rebind, including automatic runs. Verify update functionality after the change.
 - `%USERPROFILE%\.local\bin\claude.exe` (native Claude Code CLI)
 - `%APPDATA%\Claude\claude-code\<version>\...\claude.exe` (Claude Code downloaded by Claude Desktop — new folder per version)
 - `%USERPROFILE%\.vscode|.cursor|.windsurf\extensions\anthropic.claude-code-*\resources\native-binary\claude.exe` (IDE extension — new folder per version)
-- MSIX Claude Desktop: never bind versioned `C:\Program Files\WindowsApps\Claude_<version>...` paths; resolve `PackageFamilyName` → Package SID via `DeriveAppContainerSidFromAppContainerName` and use `New-NetFirewallRule -Package <SID>`.
-- Do **not** lock global `node.exe`, shells or IDE hosts — that breaks unrelated tools. Child processes are handled by Phase 4.
+- For MSIX, inspect `Get-AppxPackage -AllUsers`, verify the publisher and derive each package SID from its actual family name. A staged package may be absent from current-user results. Verify Defender package rules separately from WFP path rules. Include current image paths if your loopback policy uses executable identities.
+- Keep shared shells, runtimes and IDE hosts usable for unrelated work. See [child-process isolation](#child-process-isolation) for the scope of the remaining risk.
 
 ## Phase 4: DNS Leak Prevention (NRPT → Clash fake-ip)
 
-**Why the firewall does not stop DNS leaks on Windows**: applications resolve names through the DNS Client service (`Dnscache`, running in `svchost.exe`). The query leaves from `svchost`, not from `claude.exe`, so per-binary rules never see it. Claude Desktop cannot use `--host-resolver-rules`, its Electron main process / Node parts call `getaddrinfo`, and so do Claude Code child processes — without this phase, names like `claude.ai` / `api.anthropic.com` go in clear text to the router / ISP resolver.
+Windows DNS Client can resolve names on behalf of an application. A path rule for the application does not control those service queries. NRPT can steer matching Windows resolver queries to a local DNS listener.
 
-Fix: send **only Claude namespaces** to a Clash DNS listener in **fake-ip** mode via the Name Resolution Policy Table. Nothing else on the machine is affected.
+Use the same domain inventory as the [shared proxy guard](./proxy.md#global-script-scriptjs). NRPT applies machine-wide to those namespaces. Review the impact on other applications first.
 
 1. **Pre-check** that `127.0.0.1:53` can be bound. Internet Connection Sharing (`SharedAccess`, used by Mobile Hotspot / Hyper-V Default Switch) often holds `0.0.0.0:53`; binding the specific loopback address usually still works, but test first:
    ```powershell
@@ -198,49 +199,77 @@ Fix: send **only Claude namespaces** to a Clash DNS listener in **fake-ip** mode
      fake-ip-range: 198.18.0.1/16
    ```
    Re-activate the profile, then confirm `Get-NetUDPEndpoint -LocalAddress 127.0.0.1 -LocalPort 53` is owned by `verge-mihomo` and `127.0.0.1:<PROXY_PORT>` still exits in the target region.
-3. **NRPT rules** (elevated):
+3. **Review effective NRPT policy** in an elevated PowerShell session. The following audit reports missing or conflicting mappings without changing them.
    ```powershell
-   $ns = 'claude.ai','claude.com','anthropic.com','claude.app','claudeusercontent.com','claudemcpcontent.com','clau.de'
+   $ns = @(
+       'anthropic.com','anthropic.team','claude.ai','claude.com','claude.app','claude.dev',
+       'claude.new','claude.site','claudeusercontent.com','claudemcpcontent.com',
+       'claudemcpclient.com','claudeacademy.com','claudepages.dev','claudestudio.com',
+       'chatbotclaude.com','clau.de','servd-anthropic-website.b-cdn.net'
+   )
    $names = foreach ($d in $ns) { $d; ".$d" }
-   Add-DnsClientNrptRule -Namespace $names -NameServers 127.0.0.1 -DisplayName 'ClaudeIsolation-DNS'
-   Clear-DnsClientCache
+   $policy = @(Get-DnsClientNrptPolicy -Effective -ErrorAction Stop)
+   foreach ($name in $names) {
+       $hits = @($policy | Where-Object { @($_.Namespace) -contains $name })
+       if (!$hits.Count -or @($hits | Where-Object { ($_.NameServers -join ',') -ne '127.0.0.1' }).Count) {
+           Write-Warning "Review NRPT mapping for $name"
+       }
+   }
    ```
-   Do not point the rule at the TUN DNS address (e.g. `198.18.0.2`) — it disappears whenever TUN is off. With Clash stopped, these lookups simply fail (fail-closed); proxied traffic does not need local resolution.
-4. **Self-check**: `[System.Net.Dns]::GetHostAddresses('api.anthropic.com')`, Python `socket.getaddrinfo` and Node `dns.lookup` must all return `198.18.x.x`; `Resolve-DnsName www.example.com` must still return real addresses. A process that bypasses the proxy now gets an unroutable fake IP for every Anthropic name, so it cannot reach Anthropic directly.
+   After approval, add only absent entries with `Add-DnsClientNrptRule -Namespace $missing -NameServers 127.0.0.1 -DisplayName 'ClaudeIsolation-DNS'`, where `$missing` contains reviewed, absent namespaces. Resolve conflicts at their policy source first. A guard should recheck all 34 mappings on startup and periodically, log repairs and avoid changing unrelated namespaces.
+4. Confirm the effective policy and DNS listener owner before testing resolution. Check that covered names resolve within the configured fake-IP pool, with no unexpected real AAAA answers. Use a neutral control for ordinary DNS. A fake IP can still be routed by a TUN or other forwarder. Validate routing separately.
 
-## Phase 5: Auto-Update Gap — Watchdog + Proxy-Side Fallback
+## Phase 5 — Shared-port rejection and updates
 
-Path-bound rules do not cover a **new** `app-<version>\claude.exe` (or new Claude Code / IDE-extension build) until the Apply script runs again, and the launcher-bypass paths from Phase 2 can start that new build directly. Close the gap in layers:
+1. Install the [SYSTEM watchdog](../scripts/windows_watchdog.ps1) from a protected directory. It reacts to process-start events. The bundled 60-second wait is an idle timeout, so a busy event stream can delay a full scan. A termination or rebind log alone cannot establish protection before the first connection.
+2. Apply the [shared-port rule order](./proxy.md#shared-port-rule-order) at the final rule composition step. Require `REJECT` for the ten Windows process rules and explicit `REJECT,no-resolve` for each published inbound network. A shared-port route to the dedicated group still violates the dedicated-port requirement. Do not change unrelated routing.
+3. For a hardened deployment, monitor new and renamed executables, rescan on a fixed timer and check every binding again after deployment. Require verified rules before a launcher starts an image. Treat new-file notifications as an optimization. Directory moves, missed events and alternate entry points can still create a race.
+4. Monitor scan and DNS heartbeat age, listener ownership and exit country. On a wrong exit or repeated failed checks, block affected traffic and alert. Verify recovery before resuming. A neutral country probe samples one route at one time. Test listener-specific routing and failure behavior separately.
 
-1. **Watchdog** ([../scripts/windows_watchdog.ps1](../scripts/windows_watchdog.ps1)) as a SYSTEM scheduled task (`ClaudeIsolation-Watchdog`, at startup, restart on failure): subscribes to `Win32_ProcessStartTrace` (+ 60 s full scan); a Claude-family process or Chrome Beta running from a path **not** in the `ClaudeIsolation` group is killed, the Apply script is re-run with `-UserProfile`, and the event is logged. It never touches regular Google Chrome. Self-test: a copy of `PING.EXE` named `claude.exe` in `%TEMP%` must be killed within seconds.
-2. **Proxy-side fallback on the shared rule port** (covers the seconds before the watchdog reacts, since an unlaunched Claude falls back to the Windows system proxy). In the profile's rule prepend list, route Claude processes to the Claude group — by name **and** by path, because `PROCESS-NAME` case sensitivity is not guaranteed:
-   ```yaml
-   prepend:
-     - 'PROCESS-NAME,Claude.exe,Claude-Dedicated'
-     - 'PROCESS-NAME,claude.exe,Claude-Dedicated'
-     - 'PROCESS-PATH-REGEX,(?i)\\AnthropicClaude\\,Claude-Dedicated'
-     - 'PROCESS-PATH-REGEX,(?i)\\Claude\\claude-code\\,Claude-Dedicated'
-     - 'PROCESS-PATH-REGEX,(?i)\\anthropic\.claude-code-,Claude-Dedicated'
-   ```
-   (Single-quoted YAML keeps backslashes literal, so `\\` is a regex-escaped backslash.) Make sure these rules end up at the **very top** of the final rule list — if a script hoists Claude process rules, match `^PROCESS-(NAME|PATH|NAME-REGEX|PATH-REGEX),`, not just `PROCESS-NAME,`.
-3. **Extend the `REJECT` guard** on the shared port beyond the core domains: `claude.site`, `claude.dev`, `claude.new`, `claudepages.dev`, `anthropic.team`, `claudeacademy.com`, `claudemcpclient.com`, `claudestudio.com`, `chatbotclaude.com`.
-4. **Clash Verge system-proxy guard** ON, so the system proxy cannot silently end up disabled (an unbound new build would then connect directly).
+### Child-process isolation
+
+A Claude process can launch PowerShell, Python, Node, Git or an MCP server. Windows [Application Layer Enforcement](https://learn.microsoft.com/en-us/windows/win32/fwp/application-layer-enforcement--ale-) can match the executable path or user. A path rule on the parent does not extend to an arbitrary child.
+
+| Where a child connects | What to check |
+|---|---|
+| Dedicated listener | The approved exit is active, and Anthropic requests cannot match third-party exceptions. |
+| Shared proxy | The first applicable rule rejects the destination or protected process. |
+| Direct to a published inbound IP | A separate machine-wide outbound deny can block the connection even if the child ignores proxy settings. |
+| Direct to another address, including a shared CDN | An independent resolver, cached address or literal IP can bypass NRPT. The published network list cannot cover every such destination. |
+
+**Optional direct-IP control.** Obtain approval for the machine-wide effect. Verify [Anthropic’s inbound ranges](https://platform.claude.com/docs/en/api/ip-addresses) and confirm that the proxy reaches an upstream relay outside those ranges. In this topology the rule can cover every program, including the proxy. A proxy configured for direct origin access will also be blocked. Use a distinct rule group so a per-image deployment cannot prune it.
+
+```powershell
+# Example for a new deployment after checking the inbound list and existing rules.
+$ranges = @('160.79.104.0/23','153.61.224.0/22','2607:6bc0::/48')
+New-NetFirewallRule -Name ClaudeIsolation_ApiDeny -DisplayName 'Block direct Anthropic connections' `
+    -Group ClaudeDirectDeny -Direction Outbound -Action Block -Enabled True `
+    -Profile Any -Program Any -Protocol Any -RemoteAddress $ranges -ErrorAction Stop
+```
+
+Manage an existing rule in place. Verify `ActiveStore`, including all profiles, address masks, protocol, program, service, interface and user scope. No exceptions are required for this relay topology. Do not block entire shared CDN ranges or globally restrict common development tools.
+
+**If every descendant must be confined**, use a separately enforced execution boundary that applies before the first socket opens. Permit only the dedicated loopback endpoint inside that boundary. This also forces unrelated traffic from those children through the proxy. Neither the bundled watchdog nor a process-tree inventory supplies that guarantee. Native Windows lacks [Claude Code Bash sandboxing](https://code.claude.com/docs/en/sandboxing), and even on supported platforms command hooks and local MCP servers require separate checks.
+
+Test a child and grandchild against a neutral endpoint through the dedicated listener, through a wrong port and directly. Compare with the same tool started outside Claude. Test IPv4, IPv6, alternate loopback addresses and an unavailable listener in an isolated test session. Use an independent control and require evidence of denial. Record uncovered descendants and untested paths explicitly.
 
 ## Phase 6: Mandatory Verification & Change Control
 
-1. Run [../scripts/windows_setup_firewall.ps1](../scripts/windows_setup_firewall.ps1) (as Administrator) for the quick control-verified 3-way probe. Verdicts are based on **expected content** (`loc=XX` from `cdn-cgi/trace`), never on "the headless page returned something" — a blocked load can still dump an error-page DOM.
-2. Run the full read-only invariant audit [../scripts/windows_verify_isolation.ps1](../scripts/windows_verify_isolation.ps1) (as Administrator):
+1. The [setup script](../scripts/windows_setup_firewall.ps1) **changes firewall rules and managed settings**. Use it only for an approved installation. On an existing deployment use the matching verifier. Never infer a block from an empty page, a timeout or an unrelated browser failure.
+2. Run the [bundled verifier](../scripts/windows_verify_isolation.ps1) as Administrator only on a compatible deployment. It reads local configuration and performs live probes. Substitute the approved port and country.
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\windows_verify_isolation.ps1 -ProxyPort 17990 -ExpectCountry SG -SaveBaseline   # once, on a known-good state
    powershell -NoProfile -ExecutionPolicy Bypass -File .\windows_verify_isolation.ps1 -ProxyPort 17990 -ExpectCountry SG                 # before AND after every change
    ```
-   It checks the Clash listener/group (plus a **baseline fingerprint** of listener + group members), shared-port guards and process rules, managed-settings, launchers, Defender rules and **exact WFP filter counts** for every discovered binary, running-but-unbound Claude processes, the watchdog task, NRPT/fake-ip DNS, and live probes (target port → expected country; wrong loopback port and direct → blocked while the unblocked control succeeds). `FAIL` = roll back; `UNVERIFIED` is never a pass.
+   Inspect individual results, including warnings. The bundled verifier accepts some process routes to a proxy group, checks a smaller DNS inventory, assumes four filters per path and expects a direct listener-to-group binding. It does not validate all three CIDRs, hardened watchdog heartbeats or listener-specific sub-rules. Its exit code can be zero with unverified checks. Treat critical missing evidence as `UNVERIFIED` and preserve the baseline until it is resolved.
+
+   For a listener with its own sub-rules, verify the final catch-all selects the approved group. Check all earlier rules against protected roots and subdomains, and verify unrelated exceptions remain unchanged. Compare the active selectors and exit country after reloading. Do not remove working sub-rules to satisfy an incompatible verifier.
 3. **When an AI agent edits the proxy/firewall setup**: give it hard red lines — never change the dedicated port, listener or group members; never add `DIRECT` to the group; never toggle Clash mode/TUN/system proxy; never run removal modes or disable firewall profiles; never print subscription/node secrets — and require: back up → show diff → wait for confirmation → change → re-run the verifier → roll back on any new `FAIL`.
 4. **Claude Desktop & CLI live checks**: `claude` → `/status` shows `C:\Program Files\ClaudeCode\managed-settings.json`; Desktop and CLI work with the proxy up and **fail closed** with the listener stopped or the group on `REJECT`. `Get-NetTCPConnection` is a point-in-time TCP snapshot and does not observe DNS, UDP, or short-lived flows.
 
 ## Known Limitations (Windows)
 
 - **Built-in `Administrator` (RID 500)**: UAC admin-approval mode does not apply by default (`FilterAdministratorToken=0`), so Claude Desktop, Claude Code and every command they run are **elevated** and could delete the very rules that protect them (by mistake while "fixing the network", or via prompt injection). Prefer a regular admin account with UAC, or enable admin-approval mode for the built-in account.
-- **Child processes are not path-bound**: shells, `node`, `git`, `curl`, MCP servers spawned by Claude Code may reach third-party sites via other nodes or directly. Anthropic-bound traffic from them is still covered (shared-port `REJECT` + NRPT fake-ip). If third-party exposure also matters, run Claude under a dedicated standard Windows account and add per-user WFP filters (`FWPM_CONDITION_ALE_USER_ID`) that allow only `TCP 127.0.0.1:<PROXY_PORT>` — rebuilt inside the same Apply transaction (see the WFP pitfalls above).
+- Report unbound descendants separately from verified application paths. Even a working [direct-IP guard](#child-process-isolation) leaves exposure outside the published ranges.
 - **Off-device exposure**: phones/tablets/other computers logging into the same Claude account, browsers with their own per-profile proxies, and a second proxy client changing the system proxy are outside what this machine can enforce. Do sign-in links and billing only in the dedicated browser.
-- Tools that resolve Anthropic names with a hard-coded DoH resolver or connect to hard-coded IPs bypass the NRPT layer (rare).
+- VM-backed execution needs its own verified network boundary. If VM traffic is outside the host policy, keep that feature disabled until it has been tested.
