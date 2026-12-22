@@ -39,6 +39,17 @@ mkdir -p ~/.gemini/config/skills
 cp -R /tmp/claude-device-isolation/skills/claude-device-isolation ~/.gemini/config/skills/
 ```
 
+### Updating
+
+Installed copies do not update themselves. From version `2026.12.22`, the skill asks the AI to compare versions before use and to tell you when a newer one exists. It never updates on its own. If your copy is older than that, update once by hand to get this check.
+
+1. Back up any files you changed; updating may overwrite them.
+2. Update the way you installed: for `npx skills`, run `npx skills check`, then `npx skills update claude-device-isolation`; for Codex, ask it to reinstall from the same link and replace the old copy; for a manual install, run:
+   ```bash
+   tmp=$(mktemp -d) && git clone --depth 1 https://github.com/LoganPage/claude-device-isolation.git "$tmp/repo" && cp -R "$tmp/repo/skills/claude-device-isolation" ~/.gemini/config/skills/
+   ```
+3. Start a new conversation and ask the AI to review your existing setup against the new version. Updating the skill does not change protection that is already installed.
+
 ### Repository Structure
 
 ```text
@@ -106,6 +117,17 @@ git clone https://github.com/LoganPage/claude-device-isolation.git /tmp/claude-d
 mkdir -p ~/.gemini/config/skills
 cp -R /tmp/claude-device-isolation/skills/claude-device-isolation ~/.gemini/config/skills/
 ```
+
+### 更新方法
+
+已安装的 skill 不会自动更新。从 `2026.12.22` 版起，AI 使用前会先比较版本，发现新版会提醒你，但不会自行更新。更早的版本没有这项检查，需要先手动更新一次。
+
+1. 自己改过的文件先备份，更新可能会覆盖它们。
+2. 按当初的安装方式更新：用 `npx skills` 安装的，先运行 `npx skills check`，再运行 `npx skills update claude-device-isolation`；用 Codex 安装的，让它从同一链接重新安装并替换旧版；手动安装的运行：
+   ```bash
+   tmp=$(mktemp -d) && git clone --depth 1 https://github.com/LoganPage/claude-device-isolation.git "$tmp/repo" && cp -R "$tmp/repo/skills/claude-device-isolation" ~/.gemini/config/skills/
+   ```
+3. 新开一个对话，让 AI 按新版检查现有配置。更新 skill 不会改变已经装好的防护。
 
 ### 目录结构
 
