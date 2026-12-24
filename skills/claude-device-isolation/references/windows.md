@@ -183,7 +183,7 @@ Defender's own WFP sublayer (`FWPM_SUBLAYER_MPSSVC_WF`) carries a **maximum-weig
 
 Windows DNS Client can resolve names on behalf of an application. A path rule for the application does not control those service queries. NRPT can steer matching Windows resolver queries to a local DNS listener.
 
-Use the same domain inventory as the [shared proxy guard](./proxy.md#global-script-scriptjs). NRPT applies machine-wide to those namespaces. Review the impact on other applications first.
+Use only the 17 suffixes in [`GUARDED_DOMAINS`](./proxy.md#global-script-scriptjs) for this DNS policy. Keep the five port-specific rules in Phase 5 out of NRPT. NRPT applies machine-wide to those namespaces. Review the impact on other applications first.
 
 1. **Pre-check** that `127.0.0.1:53` can be bound. Internet Connection Sharing (`SharedAccess`, used by Mobile Hotspot / Hyper-V Default Switch) often holds `0.0.0.0:53`; binding the specific loopback address usually still works, but test first:
    ```powershell
@@ -222,7 +222,9 @@ Use the same domain inventory as the [shared proxy guard](./proxy.md#global-scri
 ## Phase 5 — Shared-port rejection and updates
 
 1. Install the [SYSTEM watchdog](../scripts/windows_watchdog.ps1) from a protected directory. It reacts to process-start events. The bundled 60-second wait is an idle timeout, so a busy event stream can delay a full scan. A termination or rebind log alone cannot establish protection before the first connection.
-2. Apply the [shared-port rule order](./proxy.md#shared-port-rule-order) at the final rule composition step. Require `REJECT` for the ten Windows process rules and explicit `REJECT,no-resolve` for each published inbound network. A shared-port route to the dedicated group still violates the dedicated-port requirement. Do not change unrelated routing.
+2. Apply the [shared-port rule order](./proxy.md#shared-port-rule-order) at the final rule composition step. Keep the ten process rejects first. Put the five port-specific rejects next, before broader subscription rules. Use `REJECT,no-resolve` for each published inbound network. A shared-port route to the dedicated group still violates the dedicated-port requirement.
+   - On the daily port only (default `7897`), reject `ant.dev` and `antspace.dev` including subdomains. Match `anthropic.auth0.com`, `anthropic-com.ghost.io` and `anthropic.com.cdn.cloudflare.net` exactly. Leave DNS, all 34 NRPT mappings and other listeners unchanged.
+   - Check the five enabled `AND` rules in the active controller's `/rules` response after reload. The bundled PowerShell verifier does not inspect these logical rules. Do not send requests to these hosts over the shared port.
 3. For a hardened deployment, monitor new and renamed executables, rescan on a fixed timer and check every binding again after deployment. Require verified rules before a launcher starts an image. Treat new-file notifications as an optimization. Directory moves, missed events and alternate entry points can still create a race.
 4. Monitor scan and DNS heartbeat age, listener ownership and exit country. On a wrong exit or repeated failed checks, block affected traffic and alert. Verify recovery before resuming. A neutral country probe samples one route at one time. Test listener-specific routing and failure behavior separately.
 

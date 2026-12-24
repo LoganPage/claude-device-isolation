@@ -147,6 +147,8 @@ Use the **inbound** list in [Anthropic’s IP address documentation](https://pla
 
 On Windows, put the following block **inside the last active profile script’s `main` function**, after any code that prepends other rules and immediately before `return config`. If the global script is the last writer, put it there. The block assumes the listed process rules have no extra match conditions. Review collisions and adapt names to the verified installation. The block only changes the shared `config.rules` array.
 
+Set `claudeSharedPort` to the daily proxy's inbound port (default `7897`). The five additional [Mihomo rules](https://wiki.metacubex.one/en/config/rules/) match only that port. `DOMAIN-SUFFIX` covers each root and its subdomains. `DOMAIN` matches one host, leaving other Auth0, Ghost and Cloudflare tenants alone. These rules require a visible hostname. They cannot intercept direct connections or DNS lookups. Keep the 17-domain DNS policy, Windows NRPT and dedicated listener unchanged.
+
 ```javascript
 const claudeProcessRejects = [
   "PROCESS-NAME,Claude.exe,REJECT",
@@ -163,18 +165,27 @@ const claudeProcessRejects = [
 const claudeProcessKeys = new Set(
   claudeProcessRejects.map(r => r.slice(0, r.lastIndexOf(",")))
 );
-config.rules = claudeProcessRejects.concat((config.rules || []).filter(rule => {
+const claudeSharedPort = 7897;
+const claudePortRejects = [
+  `AND,((IN-PORT,${claudeSharedPort}),(DOMAIN-SUFFIX,ant.dev)),REJECT`,
+  `AND,((IN-PORT,${claudeSharedPort}),(DOMAIN-SUFFIX,antspace.dev)),REJECT`,
+  `AND,((IN-PORT,${claudeSharedPort}),(DOMAIN,anthropic.auth0.com)),REJECT`,
+  `AND,((IN-PORT,${claudeSharedPort}),(DOMAIN,anthropic-com.ghost.io)),REJECT`,
+  `AND,((IN-PORT,${claudeSharedPort}),(DOMAIN,anthropic.com.cdn.cloudflare.net)),REJECT`,
+];
+const claudeRemainingRules = (config.rules || []).filter(rule => {
   const [type, payload] = String(rule).split(",");
-  return !claudeProcessKeys.has(type + "," + payload);
-}));
+  return !claudeProcessKeys.has(type + "," + payload) && !claudePortRejects.includes(rule);
+});
+config.rules = claudeProcessRejects.concat(claudePortRejects, claudeRemainingRules);
 ```
 
-A common failure occurs when a script moves rules to the top by matching their old group name. After their target changes to `REJECT` the match fails and later prepends displace them. Match the exact process type and payload instead. In an existing deployment that already has all ten rejects, moving those entries to the front is sufficient. Keep other process rules in their original order. Process names can be shared by unrelated apps, so check for collisions.
+A script that finds process rules by their old group name will miss them after the target changes to `REJECT`. Match the exact process type and payload instead. Preserve unrelated rules in their original order. If the ten process rejects are already in place, insert only the five port-specific rules immediately after them. Remove duplicate copies of those five rules before reinserting them.
 
 ### Reload & Verify
 
 1. Reload profile in Clash Verge (re-activate profile; avoid clicking "Update Subscription" during verification so upstream changes don't confound tests).
-2. For a new installation select an approved exit. For an existing installation compare each selector with its pre-change value, including unrelated groups. Check the active mode and inspect the live rules after **all** enhancements have run. On Windows, confirm positions 1–10 contain the ten expected process rejects. For all platforms confirm the first applicable rule rejects each protected domain and network. Check the generated rules for `no-resolve` on every protected CIDR. Confirm the dedicated listener, its sub-rules and unrelated routing remain unchanged.
+2. For a new installation select an approved exit. For an existing installation compare each selector with its pre-change value, including unrelated groups. Check the active mode and inspect the live rules after **all** enhancements have run. On Windows, confirm positions 1–10 contain the ten process rejects and 11–15 contain the five `AND` rejects above, each enabled once with the correct inbound port and match type. For all platforms confirm the first applicable rule rejects each protected domain and network. Check the generated rules for `no-resolve` on every protected CIDR. Confirm the dedicated listener, its sub-rules and unrelated routing remain unchanged.
 3. Run **safe** live & static checks (**never** send a live HTTP request to `claude.ai` over `7897`—verify `7897` blocking statically via the local `/rules` API so a misconfiguration cannot leak):
    - **macOS / Linux shell**:
      ```bash

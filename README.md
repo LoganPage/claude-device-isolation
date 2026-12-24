@@ -70,7 +70,7 @@ skills/claude-device-isolation/
 
 ### Key Technical Highlights
 
-- **Dedicated proxy and shared-port guards.** Route the dedicated listener to approved exits or `REJECT`. On the shared port, put the Windows Claude process rejects first, then protect 17 domain suffixes and [three Anthropic inbound networks](https://platform.claude.com/docs/en/api/ip-addresses). Check the [final rule order](skills/claude-device-isolation/references/proxy.md#shared-port-rule-order) after each profile reload.
+- **Dedicated proxy and shared-port guards.** Keep the dedicated listener on approved exits or `REJECT`. The Windows [shared-port rules](skills/claude-device-isolation/references/proxy.md#shared-port-rule-order) put ten process rejects first, then block two domain suffixes and three exact hosts on the daily port only (default `7897`). The 17 DNS suffixes and [three Anthropic inbound networks](https://platform.claude.com/docs/en/api/ip-addresses) stay unchanged.
 - **Anti-DNS-Leak Browser Launch & macOS System DNS (`/etc/resolver/`)**: Pre-seeds an isolated Chrome Beta (or Brave/Edge for LuLu users) profile (`dns_over_https: off`, DNS prefetch disabled, WebRTC non-proxied UDP disabled, Chrome Sync disabled) and launches with `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"` + fail-closed proxy port check; on macOS, also pins all 17 Claude/Anthropic domains in `/etc/resolver/` to local Clash fake-ip DNS (`127.0.0.1:1055`) and Cloudflare `1.1.1.1` DoH so plaintext ISP DNS leaks never occur.
 - **Claude Desktop `6.28899.6+` Pitfall Handled**: Newer Electron-based Claude Desktop refuses to start if `--host-resolver-rules` is passed on the command line (`refusing to start — a debugging or network-override switch is present`). Launchers pass only `--proxy-server`, `--disable-quic`, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, and proxy environment variables.
 - **macOS (LuLu Free or Vallum 6) + Subprocess Sandbox Lock + 30s Auto-Kill-Switch**:
@@ -149,7 +149,7 @@ skills/claude-device-isolation/
 
 ### 核心技术亮点（避坑总结）
 
-- **专用代理与共享端口防护**。专用监听只使用已核准的出口或 `REJECT`。共享端口优先拒绝 Windows 上的 Claude 进程，再保护 17 个域名后缀和 [Anthropic 公布的三个入站网段](https://platform.claude.com/docs/en/api/ip-addresses)。每次重载都要复核[最终规则顺序](skills/claude-device-isolation/references/proxy.md#shared-port-rule-order)。
+- **专用代理与共享端口防护**。专用监听只使用已核准的出口或 `REJECT`。Windows [共享端口规则](skills/claude-device-isolation/references/proxy.md#shared-port-rule-order)保留前 10 条进程拦截规则，随后仅在日常代理端口（默认 `7897`）拦截 2 个域名及其子域和 3 个指定主机。原有 17 项 DNS 清单和 [Anthropic 公布的三个入站网段](https://platform.claude.com/docs/en/api/ip-addresses)保持不变。
 - **彻底防 DNS 泄漏（浏览器 + macOS `/etc/resolver/`）**：专用浏览器（`Google Chrome Beta`，或 macOS LuLu 免费方案下推荐 `Brave`/`Edge`）使用独立 `--user-data-dir`，预置关闭 DoH、关闭 DNS 预解析、禁用非代理 WebRTC UDP、禁用 Chrome 账号同步；启动前自动探测代理端口存活（不通即拒启），并传入 `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"` 堵死系统 `mDNSResponder` 代查；macOS 上还可通过 `/etc/resolver/` 将全部 17 个 Claude 域名接管到本地 Clash fake-ip DNS（`127.0.0.1:1055`）并单走 Cloudflare `1.1.1.1` DoH，彻底消除明文运营商 DNS 泄漏。
 - **避开新版 Claude 桌面端（`6.28899.6+`）拒启坑**：新版 Electron Claude 桌面端一旦检测到 `--host-resolver-rules` 会直接退出报错（`refusing to start — a debugging or network-override switch is present`）；桌面端启动器只传 `--proxy-server`、`--disable-quic`、`--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 与代理环境变量（macOS 上必须通过 `open -a --env ... --args ...` 拉起）。
 - **macOS（LuLu 免费版 / Vallum 6 任选）+ 子进程沙箱硬锁 + 30 秒自动切断监控**：
